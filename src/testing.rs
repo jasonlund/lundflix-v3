@@ -19,6 +19,8 @@ pub fn configure() -> ApplicationBuilder {
             ("INERTIA_SSR", "false"),
             ("MAIL_MAILER", "log"),
             ("OTEL_SDK_DISABLED", "true"),
+            ("PLEX_CLIENT_IDENTIFIER", "lundflix-testing"),
+            ("PLEX_TOKEN", "testing-token"),
             ("QUEUE_CONNECTION", "sync"),
             ("SEARCH_ENGINE", "database"),
             ("SESSION_DRIVER", "memory"),
