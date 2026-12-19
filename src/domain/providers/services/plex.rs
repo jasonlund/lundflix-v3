@@ -1,9 +1,10 @@
 use std::env::consts::OS;
+use std::sync::Mutex;
 
 use laravel::config::Section;
 use laravel::container::singleton;
 use laravel::http::StatusCode;
-use laravel::http::client::{self, PendingRequest, Response};
+use laravel::http::client::{self, Response};
 use serde::Deserialize;
 
 use crate::config::services::Plex;
@@ -30,6 +31,7 @@ pub enum PlexError {
 pub struct PlexClient {
     client_identifier: String,
     token: String,
+    relay_uri: Mutex<Option<String>>,
 }
 
 #[singleton]
@@ -42,13 +44,50 @@ impl PlexClient {
         Self {
             client_identifier: client_identifier.to_owned(),
             token: token.to_owned(),
+            relay_uri: Mutex::new(None),
         }
     }
 
-    /// Find the Plex relay address of the server this account owns.
-    pub async fn relay_uri(&self) -> Result<String, PlexError> {
+    /// Send a `GET` request to the server this account owns, through its Plex relay.
+    ///
+    /// Every failure is an error, so no caller can mistake one for an answer. A `404` is an error too, since a
+    /// missing section or show must never authorize a delete.
+    pub async fn get(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        headers: &[(&str, &str)],
+    ) -> Result<Response, PlexError> {
+        let relay_uri = self.relay_uri().await?;
+        let result = self.send(format!("{relay_uri}{path}"), query, headers).await;
+
+        // The relay's address can change, so the next request looks it up again...
+        if let Err(PlexError::RequestFailed {
+            source: client::Error::Connection(_),
+            ..
+        }) = &result
+        {
+            *self.relay_uri.lock().unwrap() = None;
+        }
+
+        result
+    }
+
+    async fn relay_uri(&self) -> Result<String, PlexError> {
+        let remembered = self.relay_uri.lock().unwrap().clone();
+        if let Some(relay_uri) = remembered {
+            return Ok(relay_uri);
+        }
+
+        let relay_uri = self.find_relay_uri().await?;
+        *self.relay_uri.lock().unwrap() = Some(relay_uri.clone());
+
+        Ok(relay_uri)
+    }
+
+    async fn find_relay_uri(&self) -> Result<String, PlexError> {
         let query = [("includeHttps", "1"), ("includeRelay", "1"), ("includeIPv6", "1")];
-        let response = self.get(PLEX_URL, "/api/v2/resources", &query, &[]).await?;
+        let response = self.send(format!("{PLEX_URL}/api/v2/resources"), &query, &[]).await?;
 
         // `response.json()` would quote the body, which holds access tokens, in its error...
         let resources: Vec<Resource> =
@@ -63,20 +102,17 @@ impl PlexClient {
             .ok_or(PlexError::RelayUnavailable)
     }
 
-    /// Send a `GET` request, returning every failure as an error so no caller can mistake one for an answer.
-    ///
-    /// A `404` is an error too, since a missing section or show must never authorize a delete.
-    pub async fn get(
-        &self,
-        uri: &str,
-        path: &str,
-        query: &[(&str, &str)],
-        headers: &[(&str, &str)],
-    ) -> Result<Response, PlexError> {
-        let url = format!("{uri}{path}");
-
-        let response = self
-            .request(&url)
+    async fn send(&self, url: String, query: &[(&str, &str)], headers: &[(&str, &str)]) -> Result<Response, PlexError> {
+        let response = client::get(&url)
+            .headers([
+                ("X-Plex-Client-Identifier", self.client_identifier.as_str()),
+                ("X-Plex-Product", PRODUCT_NAME),
+                ("X-Plex-Version", PRODUCT_VERSION),
+                ("X-Plex-Platform", OS),
+                ("X-Plex-Device-Name", PRODUCT_NAME),
+                ("X-Plex-Token", self.token.as_str()),
+            ])
+            .accept_json()
             .headers(headers.iter().copied())
             .query(query)
             .ensure_successful()
@@ -88,19 +124,6 @@ impl PlexClient {
             }
             source => PlexError::RequestFailed { url, source },
         })
-    }
-
-    fn request(&self, url: &str) -> PendingRequest {
-        client::get(url)
-            .headers([
-                ("X-Plex-Client-Identifier", self.client_identifier.as_str()),
-                ("X-Plex-Product", PRODUCT_NAME),
-                ("X-Plex-Version", PRODUCT_VERSION),
-                ("X-Plex-Platform", OS),
-                ("X-Plex-Device-Name", PRODUCT_NAME),
-                ("X-Plex-Token", self.token.as_str()),
-            ])
-            .accept_json()
     }
 }
 
