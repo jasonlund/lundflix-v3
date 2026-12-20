@@ -1,19 +1,10 @@
 use app::domain::providers::services::plex::{Episode, ExternalIds, Movie, PlexClient, PlexError};
 use laravel::http::Method;
-use laravel::http::client::{self, FakeHandler, HttpFake, Response};
+use laravel::http::client::{self, Response};
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 
-fn owned_server(relay_uri: &str) -> serde_json::Value {
-    json!([{ "provides": "server", "owned": true, "connections": [{ "uri": relay_uri, "relay": true }] }])
-}
-
-pub fn fake_server(answer: impl Into<FakeHandler>) -> HttpFake {
-    client::fake()
-        .with("clients.plex.tv/*", owned_server("https://plex.test:32400"))
-        .with("plex.test*", answer)
-        .prevent_stray_requests()
-}
+use crate::fake_plex::{fake_libraries, fake_server, items, libraries, owned_server};
 
 async fn get_sections(app: &Application) -> Result<Response, PlexError> {
     let plex = app.resolve::<PlexClient>().await;
@@ -279,19 +270,6 @@ async fn the_server_name_is_the_one_its_owner_chose(app: Application) -> laravel
     Ok(())
 }
 
-fn libraries(libraries: &[(&str, &str)]) -> serde_json::Value {
-    let directory: Vec<_> = libraries
-        .iter()
-        .map(|(key, kind)| json!({ "key": key, "type": kind }))
-        .collect();
-
-    json!({ "MediaContainer": { "Directory": directory } })
-}
-
-fn items(metadata: serde_json::Value) -> serde_json::Value {
-    json!({ "MediaContainer": { "Metadata": metadata } })
-}
-
 fn movie(id: &str) -> serde_json::Value {
     json!({ "ratingKey": id, "title": "The Guest", "addedAt": 1_700_000_000 })
 }
@@ -304,12 +282,6 @@ fn episode(id: &str) -> serde_json::Value {
         "grandparentRatingKey": "20",
         "grandparentTitle": "Twin Peaks",
     })
-}
-
-fn fake_libraries() -> HttpFake {
-    client::fake()
-        .with("clients.plex.tv/*", owned_server("https://plex.test:32400"))
-        .prevent_stray_requests()
 }
 
 #[laravel::test]
@@ -456,6 +428,34 @@ async fn recently_added_items_can_lack_optional_details(app: Application) -> lar
     assert_eq!(episode.season_id, None);
     assert_eq!(episode.season_number, None);
     assert_eq!(episode.episode_number, None);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_stored_episode_reads_back_unchanged(_app: Application) -> laravel::Result<()> {
+    // Arrange
+    let episode = Episode {
+        id: "22".to_owned(),
+        title: "Pilot".to_owned(),
+        added_at: Timestamp::from_second(1_700_000_100)?,
+        external_ids: ExternalIds {
+            imdb: Some("tt0278784".to_owned()),
+            tmdb: None,
+            tvdb: Some("127131".to_owned()),
+        },
+        show_id: "20".to_owned(),
+        show_title: "Twin Peaks".to_owned(),
+        season_id: None,
+        season_number: Some(1),
+        episode_number: Some(3),
+    };
+
+    // Act
+    let stored = serde_json::to_string(&episode)?;
+
+    // Assert
+    assert_eq!(serde_json::from_str::<Episode>(&stored)?, episode);
 
     Ok(())
 }

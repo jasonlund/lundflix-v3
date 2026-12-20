@@ -1,12 +1,12 @@
 use app::config::services::Slack;
-use app::domain::providers::notifications::{LibraryAdditions, announce_additions};
+use app::domain::notifications::slack::{RecentlyAddedNotification, send_recently_added};
 use app::domain::providers::services::plex::{Episode, ExternalIds, Movie, PlexClient, RecentlyAdded};
 use laravel::http::client::HttpFake;
 use laravel::notification::{self, NotificationFake};
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 
-use crate::plex::fake_server;
+use crate::fake_plex::fake_server;
 
 fn movie(title: &str, year: Option<i32>) -> Movie {
     Movie {
@@ -51,14 +51,14 @@ fn fake_server_named(name: &str) -> HttpFake {
     fake_server(json!({ "MediaContainer": { "friendlyName": name } }))
 }
 
-async fn announce(app: &Application, items: &RecentlyAdded) -> laravel::Result<()> {
+async fn send(app: &Application, items: &RecentlyAdded) -> laravel::Result<()> {
     let plex = app.resolve::<PlexClient>().await;
 
-    announce_additions(&plex, items).await
+    send_recently_added(&plex, items).await
 }
 
 fn sent_message(notifications: &NotificationFake) -> serde_json::Value {
-    let sent = notifications.sent::<LibraryAdditions>();
+    let sent = notifications.sent::<RecentlyAddedNotification>();
     let [sent] = sent.as_slice() else {
         panic!("exactly one message should be sent");
     };
@@ -98,13 +98,14 @@ async fn one_queued_message_lists_movies_then_shows(app: Application) -> laravel
     };
 
     // Act
-    announce(&app, &items).await?;
+    send(&app, &items).await?;
 
     // Assert
     let list = "Inception (2010)\nThe Matrix (1999)\nBreaking Bad S01E01-E03, S01E05";
     let message = sent_message(&notifications);
 
-    notifications.assert_sent_to_where::<LibraryAdditions>(app.config().section::<Slack>(), |sent| sent.queued());
+    notifications
+        .assert_sent_to_where::<RecentlyAddedNotification>(app.config().section::<Slack>(), |sent| sent.queued());
     assert_eq!(
         section_texts(&message),
         [format!("*☑️ Added to the library of Black Lodge*\n\n{list}")]
@@ -131,7 +132,7 @@ async fn movies_are_sorted_by_title_ignoring_case(app: Application) -> laravel::
     ]);
 
     // Act
-    announce(&app, &items).await?;
+    send(&app, &items).await?;
 
     // Assert
     assert_eq!(
@@ -161,7 +162,7 @@ async fn each_show_gets_one_line_sorted_by_title(app: Application) -> laravel::R
     ]);
 
     // Act
-    announce(&app, &items).await?;
+    send(&app, &items).await?;
 
     // Assert
     assert_eq!(
@@ -192,7 +193,7 @@ async fn consecutive_episodes_are_combined_within_a_season(app: Application) -> 
             .collect();
 
         // Act
-        announce(&app, &episodes(added)).await?;
+        send(&app, &episodes(added)).await?;
 
         // Assert
         assert_eq!(listed_lines(&notifications), [format!("Twin Peaks {expected}")]);
@@ -215,7 +216,7 @@ async fn episodes_without_a_usable_number_are_left_out(app: Application) -> lara
     ]);
 
     // Act
-    announce(&app, &items).await?;
+    send(&app, &items).await?;
 
     // Assert
     assert_eq!(listed_lines(&notifications), ["Twin Peaks S01E01"]);
@@ -235,7 +236,7 @@ async fn different_shows_with_the_same_title_stay_separate(app: Application) -> 
     let items = episodes([episode("Battlestar Galactica", 1, 1), remake]);
 
     // Act
-    announce(&app, &items).await?;
+    send(&app, &items).await?;
 
     // Assert
     assert_eq!(
@@ -257,7 +258,7 @@ async fn special_characters_are_escaped(app: Application) -> laravel::Result<()>
     };
 
     // Act
-    announce(&app, &items).await?;
+    send(&app, &items).await?;
 
     // Assert
     let message = sent_message(&notifications);
@@ -287,7 +288,7 @@ async fn long_lists_are_split_between_lines(app: Application) -> laravel::Result
         .collect();
 
     // Act
-    announce(&app, &movies(added)).await?;
+    send(&app, &movies(added)).await?;
 
     // Assert
     let message = sent_message(&notifications);
@@ -324,7 +325,7 @@ async fn nothing_is_sent_without_items_to_list(app: Application) -> laravel::Res
         let notifications = notification::fake();
 
         // Act
-        announce(&app, &items).await?;
+        send(&app, &items).await?;
 
         // Assert
         notifications.assert_nothing_sent();
@@ -345,7 +346,7 @@ async fn nothing_is_sent_without_a_channel(app: Application) -> laravel::Result<
     let notifications = notification::fake();
 
     // Act
-    announce(&app, &movies([movie("Inception", Some(2010))])).await?;
+    send(&app, &movies([movie("Inception", Some(2010))])).await?;
 
     // Assert
     notifications.assert_nothing_sent();
@@ -361,7 +362,7 @@ async fn a_failed_server_name_lookup_is_an_error(app: Application) {
     let notifications = notification::fake();
 
     // Act
-    let result = announce(&app, &movies([movie("Inception", Some(2010))])).await;
+    let result = send(&app, &movies([movie("Inception", Some(2010))])).await;
 
     // Assert
     assert!(result.is_err());

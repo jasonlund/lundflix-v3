@@ -8,8 +8,8 @@ use laravel::http::client::{self, Backoff, Response};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use laravel::time::fmt::serde::timestamp;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 use crate::config::services::Plex;
 
@@ -55,7 +55,7 @@ pub struct Movie {
     pub year: Option<i32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Episode {
     #[serde(rename = "ratingKey")]
     pub id: String,
@@ -78,8 +78,8 @@ pub struct Episode {
     pub episode_number: Option<u32>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(from = "Vec<Guid>")]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Vec<Guid>", into = "Vec<Guid>")]
 pub struct ExternalIds {
     pub imdb: Option<String>,
     pub tmdb: Option<String>,
@@ -100,6 +100,23 @@ impl From<Vec<Guid>> for ExternalIds {
         }
 
         external_ids
+    }
+}
+
+impl From<ExternalIds> for Vec<Guid> {
+    fn from(external_ids: ExternalIds) -> Self {
+        [
+            ("imdb", external_ids.imdb),
+            ("tmdb", external_ids.tmdb),
+            ("tvdb", external_ids.tvdb),
+        ]
+        .into_iter()
+        .filter_map(|(source, id)| {
+            id.map(|id| Guid {
+                id: format!("{source}://{id}"),
+            })
+        })
+        .collect()
     }
 }
 
@@ -338,7 +355,7 @@ struct Items<T> {
     metadata: Vec<T>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct Guid {
     id: String,
 }

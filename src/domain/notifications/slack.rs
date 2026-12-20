@@ -18,7 +18,7 @@ impl ReceivesSlack for Slack {
 /// Queue one Slack message that lists these items.
 ///
 /// Nothing is sent when there is nothing to list or no Slack channel is set.
-pub async fn announce_additions(plex: &PlexClient, items: &RecentlyAdded) -> laravel::Result<()> {
+pub async fn send_recently_added(plex: &PlexClient, items: &RecentlyAdded) -> laravel::Result<()> {
     let config = laravel::config();
     let slack = config.section::<Slack>();
     let lines = [movie_lines(&items.movies), show_lines(&items.episodes)].concat();
@@ -30,17 +30,17 @@ pub async fn announce_additions(plex: &PlexClient, items: &RecentlyAdded) -> lar
     let server_name = plex.server_name().await?;
 
     notification::to(slack)
-        .queue(LibraryAdditions { server_name, lines })
+        .queue(RecentlyAddedNotification { server_name, lines })
         .await
 }
 
-pub struct LibraryAdditions {
+pub struct RecentlyAddedNotification {
     pub server_name: String,
     pub lines: Vec<String>,
 }
 
 #[notification]
-impl LibraryAdditions {
+impl RecentlyAddedNotification {
     fn slack(&self, _slack: &Slack) -> Message {
         let heading = format!("☑️ Added to the library of {}", self.server_name);
         let message = Message::new(format!("{heading}\n\n{}", self.lines.join("\n")))
