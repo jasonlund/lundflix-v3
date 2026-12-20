@@ -8,7 +8,7 @@ fn owned_server(relay_uri: &str) -> serde_json::Value {
     json!([{ "provides": "server", "owned": true, "connections": [{ "uri": relay_uri, "relay": true }] }])
 }
 
-fn fake_server(answer: impl Into<FakeHandler>) -> HttpFake {
+pub fn fake_server(answer: impl Into<FakeHandler>) -> HttpFake {
     client::fake()
         .with("clients.plex.tv/*", owned_server("https://plex.test:32400"))
         .with("plex.test*", answer)
@@ -261,6 +261,22 @@ async fn unreadable_server_details_dont_leak_tokens(app: Application) {
     // Assert
     assert!(matches!(error, PlexError::UnreadableResources(_)));
     assert!(!format!("{error} {error:?}").contains("server-secret"));
+}
+
+#[laravel::test]
+async fn the_server_name_is_the_one_its_owner_chose(app: Application) -> laravel::Result<()> {
+    // Arrange
+    let http = fake_server(json!({ "MediaContainer": { "friendlyName": "Black Lodge" } }));
+    let plex = app.resolve::<PlexClient>().await;
+
+    // Act
+    let name = plex.server_name().await?;
+
+    // Assert
+    assert_eq!(name, "Black Lodge");
+    http.assert_sent(|request| request.url() == "https://plex.test:32400/");
+
+    Ok(())
 }
 
 fn libraries(libraries: &[(&str, &str)]) -> serde_json::Value {

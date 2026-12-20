@@ -123,6 +123,13 @@ impl PlexClient {
         }
     }
 
+    /// Fetch the name the server's owner gave it.
+    pub async fn server_name(&self) -> Result<String, PlexError> {
+        let server: Server = self.get_container("/", &[], &[]).await?;
+
+        Ok(server.friendly_name)
+    }
+
     /// Fetch the items most recently added to every movie and show library.
     ///
     /// The limit applies to each library, and Plex never returns more than 100 items for one. Items keep Plex's
@@ -295,6 +302,12 @@ struct Connection {
 struct Body<T> {
     #[serde(rename = "MediaContainer")]
     media_container: T,
+}
+
+#[derive(Deserialize)]
+struct Server {
+    #[serde(rename = "friendlyName")]
+    friendly_name: String,
 }
 
 #[derive(Deserialize)]
