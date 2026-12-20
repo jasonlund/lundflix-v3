@@ -18,6 +18,8 @@ pub fn configure() -> ApplicationBuilder {
             ("FEATURE_STORE", "memory"),
             ("INERTIA_SSR", "false"),
             ("MAIL_MAILER", "log"),
+            ("NOTIFICATION_MAX_WAIT_MINUTES", "10"),
+            ("NOTIFICATION_QUIET_MINUTES", "5"),
             ("OTEL_SDK_DISABLED", "true"),
             ("PLEX_CLIENT_IDENTIFIER", "lundflix-testing"),
             ("PLEX_TOKEN", "testing-token"),
