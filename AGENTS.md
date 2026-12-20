@@ -39,6 +39,7 @@ This is a full-stack Laravel for Rust application with an Inertia + React + Type
 These override the conventions above and the examples in `.agents/skills/`.
 
 - Mark every test's sections with bare `// Arrange`, `// Act`, and `// Assert` comments, once each and in that order. Omit them only when the whole test is a single request chained into its assertions, as in `tests/api.rs`.
+- Group a domain's tests in `tests/<domain>/`, matching `src/domain/<domain>/`, with one file per thing under test, such as `tests/providers/plex.rs` for `PlexClient`. Declare each file as a module in that folder's `main.rs`, or its tests silently don't run. Tests outside a domain stay directly under `tests/`.
 
 ## Skills
 
