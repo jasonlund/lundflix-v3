@@ -5,7 +5,7 @@ use laravel::prelude::*;
 use laravel::time::{ExactDuration, RoundMode, Timestamp, TimestampRound, Unit};
 use serde::{Deserialize, Serialize};
 
-use crate::config::notifications::Notifications;
+use crate::config::notifications::RecentlyAddedDebounce;
 use crate::domain::notifications::slack::send_recently_added;
 use crate::domain::providers::services::plex::{Episode, PlexClient, RecentlyAdded};
 
@@ -37,7 +37,7 @@ pub async fn notify_recently_added(plex: &PlexClient) -> laravel::Result<()> {
     progress.advance(&items);
 
     progress.hold(items.episodes, now);
-    items.episodes = progress.release_ready(now, laravel::config().section::<Notifications>());
+    items.episodes = progress.release_ready(now, laravel::config().section::<RecentlyAddedDebounce>());
 
     send_recently_added(plex, &items).await?;
 
@@ -94,9 +94,9 @@ impl Progress {
         }
     }
 
-    fn release_ready(&mut self, now: Timestamp, limits: &Notifications) -> Vec<Episode> {
+    fn release_ready(&mut self, now: Timestamp, debounce: &RecentlyAddedDebounce) -> Vec<Episode> {
         self.held_shows
-            .extract_if(.., |_, show| show.is_ready(now, limits))
+            .extract_if(.., |_, show| show.is_ready(now, debounce))
             .flat_map(|(_, show)| show.episodes)
             .collect()
     }
@@ -115,10 +115,10 @@ struct HeldShow {
 }
 
 impl HeldShow {
-    fn is_ready(&self, now: Timestamp, limits: &Notifications) -> bool {
+    fn is_ready(&self, now: Timestamp, debounce: &RecentlyAddedDebounce) -> bool {
         let quiet_for = ExactDuration::from(now.duration_since(self.last_found_at));
         let waited = ExactDuration::from(now.duration_since(self.first_found_at));
 
-        quiet_for >= limits.quiet_period || waited >= limits.max_wait
+        quiet_for >= debounce.quiet_period || waited >= debounce.max_wait
     }
 }

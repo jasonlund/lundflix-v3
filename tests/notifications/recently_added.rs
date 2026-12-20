@@ -346,8 +346,8 @@ async fn a_failed_server_name_lookup_loses_nothing(app: Application) -> laravel:
 
 fn with_short_limits() -> Application {
     app::testing::configure()
-        .with_env("NOTIFICATION_QUIET_MINUTES", "2")
-        .with_env("NOTIFICATION_MAX_WAIT_MINUTES", "3")
+        .with_env("RECENTLY_ADDED_QUIET_MINUTES", "2")
+        .with_env("RECENTLY_ADDED_MAX_WAIT_MINUTES", "3")
         .create()
 }
 
