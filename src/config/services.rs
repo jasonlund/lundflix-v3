@@ -6,6 +6,13 @@ pub struct Sentry {
     pub dsn: Option<String>,
 }
 
+#[derive(Debug, Clone, Section)]
+pub struct Slack {
+    /// The ID of the channel or user that notifications go to. Without it, none are sent.
+    #[env("SLACK_CHANNEL")]
+    pub channel: Option<String>,
+}
+
 #[derive(Clone, Section)]
 pub struct Plex {
     /// Identifies this installation to Plex, so it must stay the same between deploys.

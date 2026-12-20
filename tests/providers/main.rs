@@ -1,1 +1,2 @@
+mod notifications;
 mod plex;
