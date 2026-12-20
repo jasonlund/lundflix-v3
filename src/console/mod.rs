@@ -1,5 +1,3 @@
-mod inspire;
-
 use laravel::container::Inject;
 use laravel::schedule::{self, Schedule};
 use laravel::time::ToSpan;
@@ -9,8 +7,6 @@ use crate::domain::providers::services::plex::PlexClient;
 
 #[schedule::tasks]
 fn schedule(schedule: &mut Schedule) {
-    schedule.command("inspire").hourly();
-
     // A crashed check blocks later ones for this long, so it only needs to outlast a slow one...
     schedule
         .call(notify_recently_added)
