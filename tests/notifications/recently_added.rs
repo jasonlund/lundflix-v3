@@ -4,6 +4,7 @@ use app::domain::providers::services::plex::PlexClient;
 use laravel::http::client::HttpFake;
 use laravel::notification::{self, NotificationFake};
 use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
 use serde_json::Value;
 
 use crate::fake_plex::{fake_libraries, items, libraries};
@@ -42,7 +43,10 @@ async fn run_check(app: &Application) -> laravel::Result<()> {
 }
 
 /// Run one check while these are the items Plex lists.
+///
+/// Time stands still from then on, so only `travel` can move a test into another minute.
 async fn check(app: &Application, movies: &[Value], episodes: &[Value]) -> laravel::Result<()> {
+    app.freeze_time();
     let _http = fake_plex(movies, episodes);
 
     run_check(app).await
@@ -196,6 +200,28 @@ async fn episodes_that_keep_arriving_are_sent_after_ten_minutes(app: Application
         sent_lines(&notifications),
         [["Twin Peaks S01E01-E04"], ["Twin Peaks S01E05"]]
     );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn waits_are_counted_in_whole_minutes(app: Application) -> laravel::Result<()> {
+    // Arrange
+    let notifications = notification::fake();
+    let episodes = [episode("Twin Peaks", 1, 100)];
+    check(&app, &[], &[]).await?;
+    app.travel_to("2026-12-20T18:45:00.9Z".parse::<Timestamp>()?);
+    check(&app, &[], &episodes).await?;
+    app.travel_to("2026-12-20T18:49:59.9Z".parse::<Timestamp>()?);
+    check(&app, &[], &episodes).await?;
+    notifications.assert_nothing_sent();
+
+    // Act
+    app.travel_to("2026-12-20T18:50:00.1Z".parse::<Timestamp>()?);
+    check(&app, &[], &episodes).await?;
+
+    // Assert
+    assert_eq!(sent_lines(&notifications), [["Twin Peaks S01E01"]]);
 
     Ok(())
 }

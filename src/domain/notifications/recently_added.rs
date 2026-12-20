@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use laravel::cache;
 use laravel::prelude::*;
-use laravel::time::{ExactDuration, Timestamp};
+use laravel::time::{ExactDuration, RoundMode, Timestamp, TimestampRound, Unit};
 use serde::{Deserialize, Serialize};
 
 use crate::config::notifications::Notifications;
@@ -17,7 +17,10 @@ const ITEMS_PER_LIBRARY: u32 = 100;
 /// The first check only records what's already there. Movies are sent at once, while episodes are held until their
 /// show goes quiet. A failed check saves nothing, so the next one finds the same items again.
 pub async fn notify_recently_added(plex: &PlexClient) -> laravel::Result<()> {
-    let now = laravel::now().timestamp();
+    // Checks start moments apart within their minute, which would make some waits a whole check longer...
+    let now = laravel::now()
+        .timestamp()
+        .round(TimestampRound::new().smallest(Unit::Minute).mode(RoundMode::Trunc))?;
     let mut items = plex.recently_added(ITEMS_PER_LIBRARY).await?;
 
     let Some(mut progress) = cache::get::<Progress>(PROGRESS_KEY).await? else {
