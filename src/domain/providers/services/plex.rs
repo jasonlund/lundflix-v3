@@ -4,7 +4,8 @@ use std::sync::Mutex;
 use laravel::config::Section;
 use laravel::container::singleton;
 use laravel::http::StatusCode;
-use laravel::http::client::{self, Response};
+use laravel::http::client::{self, Backoff, Response};
+use laravel::prelude::*;
 use laravel::time::Timestamp;
 use laravel::time::fmt::serde::timestamp;
 use serde::Deserialize;
@@ -16,6 +17,7 @@ const PLEX_URL: &str = "https://clients.plex.tv";
 const PRODUCT_NAME: &str = "lundflix";
 const PRODUCT_VERSION: &str = "1.0.0";
 const EPISODE_TYPE: &str = "4";
+const MAX_ATTEMPTS: u32 = 3;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PlexError {
@@ -178,6 +180,8 @@ impl PlexClient {
 
     /// Send a `GET` request to the server this account owns, through its Plex relay.
     ///
+    /// Failed connections, `429`s and `5xx`s are retried.
+    ///
     /// Every failure is an error, so no caller can mistake one for an answer. A `404` is an error too, since a
     /// missing section or show must never authorize a delete.
     pub async fn get(
@@ -243,6 +247,8 @@ impl PlexClient {
             .accept_json()
             .headers(headers.iter().copied())
             .query(query)
+            .retry(MAX_ATTEMPTS, Backoff::exponential(1.seconds()))
+            .retry_when(|error, _| is_temporary(error))
             .ensure_successful()
             .await;
 
@@ -252,6 +258,16 @@ impl PlexClient {
             }
             source => PlexError::RequestFailed { url, source },
         })
+    }
+}
+
+fn is_temporary(error: &client::Error) -> bool {
+    match error {
+        client::Error::Connection(_) => true,
+        client::Error::Status(response) => {
+            response.status() == StatusCode::TOO_MANY_REQUESTS || response.status().is_server_error()
+        }
+        _ => false,
     }
 }
 

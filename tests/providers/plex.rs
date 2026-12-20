@@ -104,6 +104,59 @@ async fn an_unreachable_server_is_a_request_failure(app: Application) {
 }
 
 #[laravel::test]
+async fn temporary_failures_are_retried(app: Application) {
+    // Arrange
+    let http = client::fake()
+        .with(
+            "clients.plex.tv/*",
+            client::sequence()
+                .push(503)
+                .push(owned_server("https://plex.test:32400")),
+        )
+        .with(
+            "plex.test*",
+            client::sequence().push(client::failed_connection()).push(429).push(200),
+        )
+        .prevent_stray_requests();
+
+    // Act
+    let result = get_sections(&app).await;
+
+    // Assert
+    assert!(result.is_ok());
+    http.assert_sent_count(5);
+}
+
+#[laravel::test]
+async fn a_request_is_given_up_after_three_attempts(app: Application) {
+    // Arrange
+    let http = fake_server(500);
+
+    // Act
+    let result = get_sections(&app).await;
+
+    // Assert
+    assert!(matches!(result, Err(PlexError::RequestFailed { .. })));
+    http.assert_sent_count(4);
+}
+
+#[laravel::test]
+async fn permanent_failures_are_not_retried(_app: Application) {
+    for status in [401, 403, 404] {
+        // Arrange
+        let http = fake_server(status);
+        let plex = PlexClient::new("lundflix-testing", "testing-token");
+
+        // Act
+        let result = plex.get("/library/sections", &[], &[]).await;
+
+        // Assert
+        assert!(result.is_err());
+        http.assert_sent_count(2);
+    }
+}
+
+#[laravel::test]
 async fn the_relay_of_the_owned_server_is_found(app: Application) -> laravel::Result<()> {
     // Arrange
     let http = client::fake()
