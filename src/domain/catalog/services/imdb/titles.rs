@@ -113,21 +113,21 @@ fn parse(record: &ByteRecord, invalid_values: &mut u64) -> Result<Option<TitleRo
         return Err(Malformed);
     }
 
-    let tconst = tsv::field(record, 0)?.and_then(tsv::tconst).ok_or(Malformed)?;
     let is_adult = match tsv::field(record, 4)? {
         Some("0") => false,
         Some("1") => true,
         _ => return Err(Malformed),
     };
-    let primary_title = tsv::field(record, 2)?.ok_or(Malformed)?;
-    let original_title = tsv::field(record, 3)?.ok_or(Malformed)?;
-
     let Some(title_type) = TitleType::from_imdb(&record[1]) else {
         return Ok(None);
     };
     if is_adult {
         return Ok(None);
     }
+
+    let tconst = tsv::field(record, 0)?.and_then(tsv::tconst).ok_or(Malformed)?;
+    let primary_title = tsv::field(record, 2)?.ok_or(Malformed)?;
+    let original_title = tsv::field(record, 3)?.ok_or(Malformed)?;
     let genres = tsv::field(record, 8)?.map(str::to_owned);
 
     Ok(Some(TitleRow {

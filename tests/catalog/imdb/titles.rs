@@ -93,18 +93,20 @@ fn adult_titles_and_other_types_are_dropped_without_being_malformed() {
         "tt0000002\tshort\tA Short\tA Short\t0\t1894\t\\N\t1\tShort\n",
         "tt0000003\ttvEpisode\tPilot\tPilot\t0\t1990\t\\N\tforty\tDrama\n",
         "tt0000004\tvideoGame\tA Game\tA Game\t0\t2001\t\\N\t\\N\t\\N\n",
-        "tt0000005\tmovie\tKept\tKept\t0\t2001\t\\N\t90\tDrama\n",
+        "nm0000005\tvideo\tA Video\tA Video\t0\t2001\t\\N\t90\tDrama\n",
+        "tt0000006\tmovie\t\\N\t\\N\t1\t2001\t\\N\t90\tAdult\n",
+        "tt0000007\tmovie\tKept\tKept\t0\t2001\t\\N\t90\tDrama\n",
     ];
 
     // Act
     let (rows, counts) = read(&lines);
 
     // Assert
-    assert_eq!(rows.iter().map(|row| row.tconst).collect::<Vec<_>>(), [5]);
+    assert_eq!(rows.iter().map(|row| row.tconst).collect::<Vec<_>>(), [7]);
     assert_eq!(
         counts,
         TitleCounts {
-            read: 5,
+            read: 7,
             kept: 1,
             malformed: 0,
             invalid_values: 0,
