@@ -1,4 +1,5 @@
 mod movie;
+pub mod services;
 mod title;
 mod tv_show;
 
