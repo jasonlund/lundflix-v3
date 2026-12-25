@@ -55,14 +55,26 @@ pub struct RunCounts {
 }
 
 impl ImportRun {
-    pub async fn start(source: &str, files: BTreeMap<String, SourceFile>) -> laravel::Result<Self> {
+    pub async fn start(source: &str) -> laravel::Result<Self> {
         create!(ImportRun {
             source,
             status: RunStatus::Running,
             started_at: laravel::now(),
-            files,
         })
         .await
+    }
+
+    pub async fn last_succeeded(source: &str) -> laravel::Result<Option<Self>> {
+        Self::query()
+            .filter(Self::source.eq(source))
+            .filter(Self::status.eq(RunStatus::Succeeded))
+            .latest(Self::id)
+            .first()
+            .await
+    }
+
+    pub async fn record_files(&mut self, files: BTreeMap<String, SourceFile>) -> laravel::Result<()> {
+        update!(self { files }).await
     }
 
     pub async fn finish(&mut self, counts: RunCounts) -> laravel::Result<()> {
@@ -74,6 +86,15 @@ impl ImportRun {
             rows_changed: counts.changed,
             rows_removed: counts.removed,
             rows_malformed: counts.malformed,
+        })
+        .await
+    }
+
+    /// The source had nothing new, so the run read and wrote nothing.
+    pub async fn skip(&mut self) -> laravel::Result<()> {
+        update!(self {
+            status: RunStatus::Skipped,
+            finished_at: laravel::now(),
         })
         .await
     }

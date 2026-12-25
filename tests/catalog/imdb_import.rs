@@ -1,13 +1,15 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::Write;
 
 use app::domain::catalog::imdb_import::{BASICS, RATINGS};
 use app::domain::catalog::{Movie, MovieKind, Title, Titleable, TvShow, TvShowKind};
-use app::domain::sources::runs::{ImportRun, RunStatus};
+use app::domain::sources::runs::{ImportRun, RunStatus, SourceFile};
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use laravel::console::Signal;
+use laravel::http::client::{self, HttpFake, Request};
 use laravel::numeric::Decimal;
 use laravel::testing::TestCommand;
 use laravel::testing::prelude::*;
@@ -114,12 +116,64 @@ fn import(app: &Application, dir: &TempDir) -> TestCommand {
     ])
 }
 
+/// IMDb serving the files in `dir`, answering 304 to a request that sends a file's current ETag.
+fn fake_imdb(dir: &TempDir, basics_etag: &'static str, ratings_etag: &'static str) -> HttpFake {
+    let serve = |name: &str, etag: &'static str| {
+        let body = std::fs::read(dir.path().join(name)).unwrap();
+
+        move |request: &Request| {
+            if request.has_header("if-none-match", etag) {
+                client::response().status(304)
+            } else {
+                client::response().header("etag", etag).body(body.clone())
+            }
+        }
+    };
+
+    client::fake()
+        .with(&url(BASICS), serve(BASICS, basics_etag))
+        .with(&url(RATINGS), serve(RATINGS, ratings_etag))
+        .prevent_stray_requests()
+}
+
+fn url(name: &str) -> String {
+    format!("https://datasets.imdbws.com/{name}")
+}
+
+/// The ETag sent with each request for the file, in order.
+fn sent_etags(http: &HttpFake, name: &str) -> Vec<Option<String>> {
+    http.sent()
+        .iter()
+        .filter(|request| request.url() == url(name))
+        .map(|request| request.header("if-none-match").map(str::to_owned))
+        .collect()
+}
+
 async fn latest_run() -> laravel::Result<ImportRun> {
     Ok(ImportRun::query()
         .latest(ImportRun::id)
         .first()
         .await?
         .expect("a run should be recorded"))
+}
+
+/// What a run should record for the files in `dir`.
+fn source_files(
+    dir: &TempDir,
+    basics_etag: Option<&str>,
+    ratings_etag: Option<&str>,
+) -> std::io::Result<BTreeMap<String, SourceFile>> {
+    [(BASICS, basics_etag), (RATINGS, ratings_etag)]
+        .into_iter()
+        .map(|(name, etag)| {
+            let file = SourceFile {
+                etag: etag.map(str::to_owned),
+                bytes: std::fs::metadata(dir.path().join(name))?.len(),
+            };
+
+            Ok((name.to_owned(), file))
+        })
+        .collect()
 }
 
 async fn titles() -> laravel::Result<HashMap<u32, Title>> {
@@ -195,14 +249,7 @@ async fn a_run_fills_the_catalog_and_records_its_counts(app: Application) -> lar
         ),
         (5, 4, 4, 0, 0)
     );
-    assert_eq!(
-        run.files[BASICS].bytes,
-        std::fs::metadata(dir.path().join(BASICS))?.len()
-    );
-    assert_eq!(
-        run.files[RATINGS].bytes,
-        std::fs::metadata(dir.path().join(RATINGS))?.len()
-    );
+    assert_eq!(*run.files, source_files(&dir, None, None)?);
 
     Ok(())
 }
@@ -389,6 +436,161 @@ async fn too_many_malformed_ratings_fail_the_run(app: Application) -> laravel::R
         "{:?}",
         run.error
     );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_live_run_downloads_the_files_and_records_their_etags(app: Application) -> laravel::Result<()> {
+    // Arrange
+    let dir = fixture(&movies(3));
+    let _http = fake_imdb(&dir, "\"basics-1\"", "\"ratings-1\"");
+
+    // Act
+    let command = app.command("imdb:import").await;
+
+    // Assert
+    command.assert_successful();
+    assert_eq!(titles().await?.len(), 3);
+    let run = latest_run().await?;
+    assert_eq!(run.status, RunStatus::Succeeded);
+    assert_eq!(run.rows_changed, 3);
+    assert_eq!(
+        *run.files,
+        source_files(&dir, Some("\"basics-1\""), Some("\"ratings-1\""))?
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_live_run_is_skipped_when_neither_file_changed(app: Application) -> laravel::Result<()> {
+    // Arrange
+    let dir = fixture(&movies(3));
+    let http = fake_imdb(&dir, "\"basics-1\"", "\"ratings-1\"");
+    app.command("imdb:import").await.assert_successful();
+    let before = titles().await?;
+    let failed_files = source_files(&dir, Some("\"basics-0\""), Some("\"ratings-0\""))?;
+    ImportRun::factory()
+        .state(move |run, _| run.status(RunStatus::Failed).files(&failed_files))
+        .create()
+        .await?;
+    app.travel(1.day());
+
+    // Act
+    let command = app.command("imdb:import").await;
+
+    // Assert
+    command.assert_successful();
+    assert_eq!(sent_etags(&http, BASICS), [None, Some(String::from("\"basics-1\""))]);
+    assert_eq!(sent_etags(&http, RATINGS), [None, Some(String::from("\"ratings-1\""))]);
+    let run = latest_run().await?;
+    assert_eq!(run.status, RunStatus::Skipped);
+    assert!(run.finished_at.is_some());
+    assert!(run.files.is_empty());
+    assert_eq!(run.rows_read, 0);
+    let after = titles().await?;
+    assert_eq!(after.len(), 3);
+    for (imdb_id, title) in &after {
+        assert_eq!(title.updated_at, before[imdb_id].updated_at);
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_unchanged_file_is_downloaded_again_when_the_other_changed(app: Application) -> laravel::Result<()> {
+    // Arrange
+    let mut fixtures = movies(3);
+    let http = fake_imdb(&fixture(&fixtures), "\"basics-1\"", "\"ratings-1\"");
+    app.command("imdb:import").await.assert_successful();
+    drop(http);
+    fixtures[0] = fixtures[0].clone().named("Renamed");
+    let http = fake_imdb(&fixture(&fixtures), "\"basics-2\"", "\"ratings-1\"");
+
+    // Act
+    let command = app.command("imdb:import").await;
+
+    // Assert
+    command.assert_successful();
+    assert_eq!(sent_etags(&http, BASICS), [Some(String::from("\"basics-1\""))]);
+    assert_eq!(sent_etags(&http, RATINGS), [Some(String::from("\"ratings-1\"")), None]);
+    let titles = titles().await?;
+    let Titleable::Movie(renamed) = &*titles[&1].titleable else {
+        panic!("expected a movie");
+    };
+    assert_eq!(renamed._imdb_primary_title, "Renamed");
+    let run = latest_run().await?;
+    assert_eq!(run.status, RunStatus::Succeeded);
+    assert_eq!(run.rows_changed, 1);
+    assert_eq!(run.files[BASICS].etag.as_deref(), Some("\"basics-2\""));
+    assert_eq!(run.files[RATINGS].etag.as_deref(), Some("\"ratings-1\""));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_forced_run_downloads_unchanged_files(app: Application) -> laravel::Result<()> {
+    // Arrange
+    let http = fake_imdb(&fixture(&movies(3)), "\"basics-1\"", "\"ratings-1\"");
+    app.command("imdb:import").await.assert_successful();
+
+    // Act
+    let command = app.command("imdb:import --force").await;
+
+    // Assert
+    command.assert_successful();
+    assert_eq!(sent_etags(&http, BASICS), [None, None]);
+    assert_eq!(sent_etags(&http, RATINGS), [None, None]);
+    assert_eq!(latest_run().await?.status, RunStatus::Succeeded);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_failed_download_fails_the_run_and_leaves_the_catalog_untouched(app: Application) -> laravel::Result<()> {
+    // Arrange
+    let fixtures = movies(3);
+    import(&app, &fixture(&fixtures)).await.assert_successful();
+    let basics = std::fs::read(fixture(&fixtures[1..]).path().join(BASICS))?;
+    let _http = client::fake()
+        .with(&url(BASICS), client::response().body(basics))
+        .with(&url(RATINGS), 500)
+        .prevent_stray_requests();
+
+    // Act
+    let command = app.command("imdb:import").await;
+
+    // Assert
+    command.assert_failed();
+    assert_eq!(titles().await?.len(), 3);
+    let run = latest_run().await?;
+    assert_eq!(run.status, RunStatus::Failed);
+    assert!(run.files.is_empty());
+    assert!(
+        run.error.as_deref().is_some_and(|error| error.contains(&url(RATINGS))),
+        "{:?}",
+        run.error
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn an_interrupted_run_is_recorded_as_failed(app: Application) -> laravel::Result<()> {
+    // Arrange
+    let _http = fake_imdb(&fixture(&movies(3)), "\"basics-1\"", "\"ratings-1\"");
+
+    // Act
+    let command = app.command("imdb:import").sends_signal(Signal::Terminate).await;
+
+    // Assert
+    command.assert_failed();
+    assert_eq!(Title::query().count().await?, 0);
+    let run = latest_run().await?;
+    assert_eq!(run.status, RunStatus::Failed);
+    assert!(run.finished_at.is_some());
+    assert_eq!(run.error.as_deref(), Some("The import was interrupted"));
 
     Ok(())
 }

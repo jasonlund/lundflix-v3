@@ -13,6 +13,12 @@ fn schedule(schedule: &mut Schedule) {
         .name("notify-recently-added")
         .every_minute()
         .without_overlapping_for(15.minutes());
+
+    schedule
+        .command("imdb:import")
+        .daily_at("14:00")
+        .without_overlapping_for(3.hours())
+        .on_one_runner();
 }
 
 async fn notify_recently_added(plex: Inject<PlexClient>) -> laravel::Result<()> {
