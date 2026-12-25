@@ -5,10 +5,10 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
         .create("movies", |table| {
             table.id();
             table.enumeration("kind", ["movie", "tv_movie"]);
-            table.text("primary_title");
-            table.text("original_title").nullable();
-            table.integer("runtime_minutes").nullable();
-            table.jsonb("genres").default("[]");
+            table.text("_imdb_primary_title");
+            table.text("_imdb_original_title").nullable();
+            table.integer("_imdb_runtime_minutes").nullable();
+            table.jsonb("_imdb_genres").default("[]");
             table.timestamps();
         })
         .await

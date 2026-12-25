@@ -17,10 +17,10 @@ pub enum TvShowKind {
 pub struct TvShow {
     pub id: u64,
     pub kind: TvShowKind,
-    pub primary_title: String,
-    pub original_title: Option<String>,
+    pub _imdb_primary_title: String,
+    pub _imdb_original_title: Option<String>,
     #[default]
-    pub genres: Json<Vec<String>>,
+    pub _imdb_genres: Json<Vec<String>>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 
@@ -35,8 +35,8 @@ impl TvShowFactory {
     fn definition(fake: &mut Faker) -> impl IntoCreate<TvShow> {
         create!(TvShow {
             kind: TvShowKind::TvSeries,
-            primary_title: fake.sentence(),
-            genres: vec![String::from("Drama")],
+            _imdb_primary_title: fake.sentence(),
+            _imdb_genres: vec![String::from("Drama")],
         })
     }
 }

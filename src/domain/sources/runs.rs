@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use laravel::db::Json;
-use laravel::model::{Faker, IntoCreate, create, factory, model};
+use laravel::model::{Faker, IntoCreate, create, factory, model, update};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -42,6 +42,53 @@ pub struct ImportRun {
     #[default]
     pub rows_malformed: u32,
     pub error: Option<String>,
+}
+
+/// What a run read and wrote, recorded when it succeeds.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RunCounts {
+    pub read: u32,
+    pub kept: u32,
+    pub changed: u32,
+    pub removed: u32,
+    pub malformed: u32,
+}
+
+impl ImportRun {
+    pub async fn start(source: &str, files: BTreeMap<String, SourceFile>) -> laravel::Result<Self> {
+        create!(ImportRun {
+            source,
+            status: RunStatus::Running,
+            started_at: laravel::now(),
+            files,
+        })
+        .await
+    }
+
+    pub async fn finish(&mut self, counts: RunCounts) -> laravel::Result<()> {
+        update!(self {
+            status: RunStatus::Succeeded,
+            finished_at: laravel::now(),
+            rows_read: counts.read,
+            rows_kept: counts.kept,
+            rows_changed: counts.changed,
+            rows_removed: counts.removed,
+            rows_malformed: counts.malformed,
+        })
+        .await
+    }
+
+    /// The run's writes were rolled back, so its counts stay at zero.
+    pub async fn fail(&mut self, error: &laravel::Error) -> laravel::Result<()> {
+        let message = error.chain().map(ToString::to_string).collect::<Vec<_>>().join(": ");
+
+        update!(self {
+            status: RunStatus::Failed,
+            finished_at: laravel::now(),
+            error: message,
+        })
+        .await
+    }
 }
 
 #[factory(ImportRun)]

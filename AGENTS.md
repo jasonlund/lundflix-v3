@@ -38,6 +38,8 @@ This is a full-stack Laravel for Rust application with an Inertia + React + Type
 
 These override the conventions above and the examples in `.agents/skills/`.
 
+- Domain everything we can. Models, factories, services, commands, jobs, events and listeners live in `src/domain/<domain>/`, with a domain's console commands in `src/domain/<domain>/commands.rs`. `src/app.rs`, `src/routes/`, `src/http/middleware/` and the schedule in `src/console/mod.rs` hold only app-wide wiring.
+- Store data from an external API as the API gives it, in columns prefixed with `_<source>_` and named after the API's own field in snake_case, such as `_imdb_primary_title` for IMDb's `primaryTitle`. Parse values into the column's type, but don't curate them there. Columns the app derives or owns, such as `kind` and `score`, and the external ID it matches on, such as `imdb_id`, stay unprefixed. Model fields keep the column's name.
 - Mark every test's sections with bare `// Arrange`, `// Act`, and `// Assert` comments, once each and in that order. Omit them only when the whole test is a single request chained into its assertions, as in `tests/api.rs`.
 - Group a domain's tests in `tests/<domain>/`, matching `src/domain/<domain>/`, with one file per thing under test, such as `tests/providers/plex.rs` for `PlexClient`. Declare each file as a module in that folder's `main.rs`, or its tests silently don't run. Tests outside a domain stay directly under `tests/`.
 - Keep fakes that several domains' tests need in `tests/support/`, such as `tests/support/plex.rs`. Each `tests/<domain>/` folder is its own crate, so its `main.rs` includes the file with `#[path = "../support/plex.rs"]`.
