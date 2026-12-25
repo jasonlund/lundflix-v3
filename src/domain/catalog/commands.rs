@@ -2,28 +2,47 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use laravel::console::{Console, command};
+use laravel::task;
+use tempfile::TempPath;
 
-use super::imdb_import::{self, BASICS, RATINGS};
-use crate::domain::sources::runs::{ImportRun, SourceFile};
+use super::imdb_import::{self, BASICS, ImportError, RATINGS};
+use super::services::imdb::{DATASETS_URL, Download, ImdbError, download};
+use crate::domain::sources::runs::{ImportRun, RunCounts, SourceFile};
 
 /// Import IMDb's title datasets into the catalog.
 #[command("imdb:import", isolated)]
 pub async fn import_imdb(
-    /// The directory holding title.basics.tsv.gz and title.ratings.tsv.gz.
+    /// Read title.basics.tsv.gz and title.ratings.tsv.gz from this directory instead of IMDb.
     #[arg(long, value_name = "DIR")]
-    from: PathBuf,
+    from: Option<PathBuf>,
+    /// Download and import the datasets even if they haven't changed.
+    #[arg(long, conflicts_with = "from")]
+    force: bool,
     console: &mut Console,
 ) -> laravel::Result<()> {
-    let files = BTreeMap::from([source_file(&from, BASICS).await?, source_file(&from, RATINGS).await?]);
-    let mut run = ImportRun::start("imdb", files).await?;
+    // Without this, Ctrl+C would leave the downloads on disk and the run marked as running...
+    let shutdown = console.trap_shutdown()?;
+    let mut run = ImportRun::start("imdb").await?;
 
-    match imdb_import::import(&from).await {
-        Ok(counts) => {
+    let result = task::select! {
+        biased;
+        _ = shutdown.wait() => Err(ImportError::Interrupted.into()),
+        result = import(&mut run, from.as_deref(), force) => result,
+    };
+
+    match result {
+        Ok(Some(counts)) => {
             run.finish(counts).await?;
             console.success(format!(
                 "Imported {} of {} IMDb titles: {} changed, {} removed, {} malformed.",
                 counts.kept, counts.read, counts.changed, counts.removed, counts.malformed
             ));
+
+            Ok(())
+        }
+        Ok(None) => {
+            run.skip().await?;
+            console.info("IMDb's datasets haven't changed since the last import.");
 
             Ok(())
         }
@@ -35,17 +54,98 @@ pub async fn import_imdb(
     }
 }
 
-async fn source_file(dir: &Path, name: &str) -> laravel::Result<(String, SourceFile)> {
-    let path = dir.join(name);
-    let metadata = tokio::fs::metadata(&path)
+/// Import the files in `from`, or IMDb's current ones, returning `None` if those haven't changed.
+async fn import(run: &mut ImportRun, from: Option<&Path>, force: bool) -> laravel::Result<Option<RunCounts>> {
+    if let Some(dir) = from {
+        let (basics, ratings) = (dir.join(BASICS), dir.join(RATINGS));
+
+        return import_files(run, (&basics, None), (&ratings, None)).await.map(Some);
+    }
+
+    let previous = if force {
+        None
+    } else {
+        ImportRun::last_succeeded("imdb").await?
+    };
+    let Some((basics, ratings)) = download_datasets(previous.as_ref()).await? else {
+        return Ok(None);
+    };
+
+    import_files(run, (&basics.path, basics.etag), (&ratings.path, ratings.etag))
+        .await
+        .map(Some)
+}
+
+async fn import_files(
+    run: &mut ImportRun,
+    (basics, basics_etag): (&Path, Option<String>),
+    (ratings, ratings_etag): (&Path, Option<String>),
+) -> laravel::Result<RunCounts> {
+    run.record_files(BTreeMap::from([
+        (BASICS.to_owned(), source_file(basics, basics_etag).await?),
+        (RATINGS.to_owned(), source_file(ratings, ratings_etag).await?),
+    ]))
+    .await?;
+
+    imdb_import::import(basics, ratings).await
+}
+
+async fn source_file(path: &Path, etag: Option<String>) -> laravel::Result<SourceFile> {
+    let metadata = tokio::fs::metadata(path)
         .await
         .map_err(|error| laravel::Error::from(error).context(format!("{} can't be read", path.display())))?;
 
-    Ok((
-        name.to_owned(),
-        SourceFile {
-            etag: None,
-            bytes: metadata.len(),
+    Ok(SourceFile {
+        etag,
+        bytes: metadata.len(),
+    })
+}
+
+struct Dataset {
+    path: TempPath,
+    etag: Option<String>,
+}
+
+/// Download the basics and ratings files, unless neither has changed since the `previous` run.
+async fn download_datasets(previous: Option<&ImportRun>) -> Result<Option<(Dataset, Dataset)>, ImdbError> {
+    let etag = |name: &str| previous?.files.get(name)?.etag.as_deref();
+    let basics_url = format!("{DATASETS_URL}/{BASICS}");
+    let ratings_url = format!("{DATASETS_URL}/{RATINGS}");
+
+    let (mut basics, mut ratings) = task::try_join!(
+        download(&basics_url, etag(BASICS)),
+        download(&ratings_url, etag(RATINGS)),
+    )?;
+
+    // The import needs both files, so an unchanged one is still downloaded when the other changed...
+    match (&basics, &ratings) {
+        (Download::NotModified, Download::Fetched { .. }) => basics = download(&basics_url, None).await?,
+        (Download::Fetched { .. }, Download::NotModified) => ratings = download(&ratings_url, None).await?,
+        _ => {}
+    }
+
+    let (
+        Download::Fetched {
+            path: basics,
+            etag: basics_etag,
         },
-    ))
+        Download::Fetched {
+            path: ratings,
+            etag: ratings_etag,
+        },
+    ) = (basics, ratings)
+    else {
+        return Ok(None);
+    };
+
+    Ok(Some((
+        Dataset {
+            path: basics,
+            etag: basics_etag,
+        },
+        Dataset {
+            path: ratings,
+            etag: ratings_etag,
+        },
+    )))
 }

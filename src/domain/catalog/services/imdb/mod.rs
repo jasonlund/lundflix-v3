@@ -8,6 +8,8 @@ use laravel::stream::TryStreamExt;
 use tempfile::TempPath;
 use tokio::io::AsyncWriteExt;
 
+pub const DATASETS_URL: &str = "https://datasets.imdbws.com";
+
 #[derive(Debug, thiserror::Error)]
 pub enum ImdbError {
     #[error("The IMDb request to {url} failed")]

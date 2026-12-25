@@ -57,3 +57,25 @@ async fn a_run_records_its_files_and_counts(_app: Application) -> laravel::Resul
 
     Ok(())
 }
+
+#[laravel::test]
+async fn the_last_succeeded_run_ignores_other_sources_and_statuses(_app: Application) -> laravel::Result<()> {
+    // Arrange
+    ImportRun::factory().create().await?;
+    let latest = ImportRun::factory().create().await?;
+    ImportRun::factory().state(|run, _| run.source("tmdb")).create().await?;
+    for status in [RunStatus::Running, RunStatus::Failed, RunStatus::Skipped] {
+        ImportRun::factory()
+            .state(move |run, _| run.status(status))
+            .create()
+            .await?;
+    }
+
+    // Act
+    let run = ImportRun::last_succeeded("imdb").await?;
+
+    // Assert
+    assert_eq!(run.map(|run| run.id), Some(latest.id));
+
+    Ok(())
+}

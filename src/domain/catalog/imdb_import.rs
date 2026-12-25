@@ -27,6 +27,8 @@ pub enum ImportError {
     },
     #[error("The import would remove {removed} of {existing} IMDb titles, over the 2% limit")]
     TooManyRemovals { removed: usize, existing: usize },
+    #[error("The import was interrupted")]
+    Interrupted,
 }
 
 /// One title from the basics file, in the catalog's shape.
@@ -52,9 +54,9 @@ enum Detail {
     },
 }
 
-/// Bring the catalog in line with the IMDb datasets in `dir`, in one transaction.
-pub async fn import(dir: &Path) -> laravel::Result<RunCounts> {
-    let ratings_path = dir.join(RATINGS);
+/// Bring the catalog in line with IMDb's basics and ratings files, in one transaction.
+pub async fn import(basics: &Path, ratings: &Path) -> laravel::Result<RunCounts> {
+    let ratings_path = ratings.to_owned();
     let ratings = task::spawn_blocking(move || ratings::load(&ratings_path)).await??;
     let lines = ratings.titles.len() as u64 + ratings.malformed;
     if is_over_malformed_limit(ratings.malformed, lines) {
@@ -66,7 +68,7 @@ pub async fn import(dir: &Path) -> laravel::Result<RunCounts> {
         .into());
     }
 
-    let basics = dir.join(BASICS);
+    let basics = basics.to_owned();
     let year = laravel::now().year();
 
     // Model events wait in memory for the commit, which would hold a copy of every title written...
