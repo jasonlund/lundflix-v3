@@ -240,6 +240,58 @@ async fn a_movie_tmdb_doesnt_have_is_none(app: Application) -> laravel::Result<(
 }
 
 #[laravel::test]
+async fn an_imdb_id_tmdb_doesnt_have_is_none(app: Application) -> laravel::Result<()> {
+    // Arrange
+    let http = fake_tmdb(client::sequence().push(404).push(json!({ "movie_results": [] })));
+    let tmdb = app.resolve::<TmdbClient>().await;
+
+    // Act
+    let movie = tmdb.movie(MovieId::Imdb(111_161)).await?;
+
+    // Assert
+    assert_eq!(movie, None);
+    http.assert_sent(|request| request.url() == "https://api.themoviedb.org/3/find/tt0111161?external_source=imdb_id");
+    http.assert_sent_count(2);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_broken_imdb_lookup_isnt_mistaken_for_a_missing_movie(app: Application) {
+    // Arrange
+    let _http = fake_tmdb(
+        client::sequence()
+            .push(404)
+            .push(json!({ "movie_results": [{ "id": 278 }] })),
+    );
+    let tmdb = app.resolve::<TmdbClient>().await;
+
+    // Act
+    let error = tmdb.movie(MovieId::Imdb(111_161)).await.unwrap_err();
+
+    // Assert
+    assert!(matches!(
+        error,
+        TmdbError::ImdbLookupBroken {
+            id: MovieId::Imdb(111_161)
+        }
+    ));
+}
+
+#[laravel::test]
+async fn a_missing_imdb_id_that_cant_be_checked_is_an_error(app: Application) {
+    // Arrange
+    let _http = fake_tmdb(client::sequence().push(404).when_empty(500));
+    let tmdb = app.resolve::<TmdbClient>().await;
+
+    // Act
+    let result = tmdb.movie(MovieId::Imdb(111_161)).await;
+
+    // Assert
+    assert!(matches!(result, Err(TmdbError::RequestFailed { .. })));
+}
+
+#[laravel::test]
 async fn a_rate_limited_request_is_retried(app: Application) -> laravel::Result<()> {
     // Arrange
     let http = fake_tmdb(client::sequence().push(429).push(bare_movie()));

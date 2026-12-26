@@ -8,7 +8,7 @@ use laravel::http::client::{self, Backoff};
 use laravel::time::civil::Date;
 use laravel::time::tz::TimeZone;
 use laravel::time::{Timestamp, ToSpan};
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Deserializer};
 
 use super::imdb::tconst;
@@ -30,6 +30,9 @@ pub enum TmdbError {
 
     #[error("The TMDB response from {url} can't be read")]
     UnreadableResponse { url: String, source: client::Error },
+
+    #[error("TMDB has the movie {id}, but looking it up by its IMDb ID no longer works")]
+    ImdbLookupBroken { id: MovieId },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,8 +108,10 @@ impl TmdbClient {
 
     /// Fetch a movie's details and release dates, or `None` if TMDB doesn't have the movie.
     ///
-    /// Looking a movie up by its IMDb ID works, but TMDB [doesn't document or guarantee it][staff post]. If it
-    /// breaks, the documented route is [`/find/{imdb_id}`][find], then a request for the details.
+    /// Looking a movie up by its IMDb ID works, but TMDB [doesn't document or guarantee it][staff post]. A broken
+    /// lookup could answer `404` for every movie, so one that isn't found is checked against the documented
+    /// [`/find/{imdb_id}`][find]. If that has the movie, this fails with [`TmdbError::ImdbLookupBroken`], and the
+    /// fix is to use `/find` first, then request the details by TMDB ID.
     ///
     /// [staff post]: https://www.themoviedb.org/talk/51b60cc7760ee359996bcaa7
     /// [find]: https://developer.themoviedb.org/reference/find-by-id
@@ -119,9 +124,24 @@ impl TmdbClient {
             Err(TmdbError::RequestFailed {
                 source: client::Error::Status(response),
                 ..
-            }) if response.status() == StatusCode::NOT_FOUND => Ok(None),
+            }) if response.status() == StatusCode::NOT_FOUND => {
+                if matches!(id, MovieId::Imdb(_)) && self.can_find(id).await? {
+                    return Err(TmdbError::ImdbLookupBroken { id });
+                }
+
+                Ok(None)
+            }
             result => result.map(Some),
         }
+    }
+
+    /// Whether TMDB's documented search by IMDb ID has a movie.
+    async fn can_find(&self, id: MovieId) -> Result<bool, TmdbError> {
+        let found: Found = self
+            .get(&format!("/find/{id}"), &[("external_source", "imdb_id")])
+            .await?;
+
+        Ok(!found.movie_results.is_empty())
     }
 
     /// Fetch the TMDB IDs of the movies that changed on a day, leaving out adult ones.
@@ -243,6 +263,11 @@ struct Release {
     note: Option<String>,
     #[serde(rename = "iso_639_1")]
     language: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Found {
+    movie_results: Vec<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
