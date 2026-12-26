@@ -28,6 +28,7 @@ pub fn configure() -> ApplicationBuilder {
             ("SESSION_DRIVER", "memory"),
             ("SLACK_CHANNEL", "C0TESTING"),
             ("SMS_SENDER", "log"),
+            ("TMDB_TOKEN", "testing-token"),
             ("WORKFLOW_STORE", "memory"),
         ])
         .refresh_database()
