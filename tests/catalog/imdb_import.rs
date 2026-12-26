@@ -4,7 +4,7 @@ use std::fs::File;
 use std::io::Write;
 
 use app::domain::catalog::imdb_import::{BASICS, RATINGS};
-use app::domain::catalog::{Movie, MovieKind, Title, Titleable, TvShow, TvShowKind};
+use app::domain::catalog::{Movie, MovieKind, Title, Titleable, TvShow, TvShowKind, score};
 use app::domain::sources::runs::{ImportRun, RunStatus, SourceFile};
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -187,6 +187,34 @@ async fn titles() -> laravel::Result<HashMap<u32, Title>> {
         .collect())
 }
 
+async fn create_show(imdb_id: u32) -> laravel::Result<TvShow> {
+    TvShow::factory()
+        .has(
+            TvShow::title,
+            Title::factory().state(move |title, _| title.imdb_id(imdb_id)),
+        )
+        .create()
+        .await
+}
+
+fn show_kind(title: &Title) -> Option<TvShowKind> {
+    let Titleable::TvShow(show) = &*title.titleable else {
+        panic!("expected a TV show, got {:?}", title.titleable);
+    };
+
+    show.kind
+}
+
+fn assert_cleared(title: &Title) {
+    assert_eq!(show_kind(title), None);
+    assert_eq!(
+        (title._imdb_average_rating.as_ref(), title._imdb_num_votes),
+        (None, None)
+    );
+    assert_eq!((title._imdb_start_year, title._imdb_end_year), (None, None));
+    assert_eq!(title.score, 0.0);
+}
+
 fn mid_year(year: i16) -> Timestamp {
     format!("{year}-06-15T12:00:00Z").parse().unwrap()
 }
@@ -208,7 +236,8 @@ async fn a_run_fills_the_catalog_and_records_its_counts(app: Application) -> lar
     // Assert
     command.assert_successful();
     let titles = titles().await?;
-    assert_eq!(titles.len(), 4);
+    assert_eq!(titles.len(), 2);
+    assert_eq!(TvShow::query().count().await?, 0);
 
     let guest = &titles[&1];
     let Titleable::Movie(movie) = &*guest.titleable else {
@@ -230,14 +259,6 @@ async fn a_run_fills_the_catalog_and_records_its_counts(app: Application) -> lar
         (None, None)
     );
 
-    let series = &titles[&3];
-    assert!(matches!(&*series.titleable, Titleable::TvShow(show) if show.kind == TvShowKind::TvSeries));
-    assert_eq!(
-        (series._imdb_start_year, series._imdb_end_year),
-        (Some(1990), Some(1991))
-    );
-    assert!(matches!(&*titles[&4].titleable, Titleable::TvShow(show) if show.kind == TvShowKind::TvMiniSeries));
-
     let run = latest_run().await?;
     assert_eq!(run.status, RunStatus::Succeeded);
     assert_eq!(
@@ -248,7 +269,7 @@ async fn a_run_fills_the_catalog_and_records_its_counts(app: Application) -> lar
             run.rows_removed,
             run.rows_malformed
         ),
-        (5, 4, 4, 0, 0)
+        (5, 2, 2, 0, 0)
     );
     assert_eq!(*run.files, source_files(&dir, None, None)?);
 
@@ -371,7 +392,7 @@ async fn a_title_missing_from_the_files_is_deleted(app: Application) -> laravel:
 }
 
 #[laravel::test]
-async fn a_type_change_moves_the_title(app: Application) -> laravel::Result<()> {
+async fn a_movie_that_becomes_a_tv_title_is_removed(app: Application) -> laravel::Result<()> {
     // Arrange
     let mut fixtures = movies(100);
     import(&app, &fixture(&fixtures)).await.assert_successful();
@@ -383,11 +404,103 @@ async fn a_type_change_moves_the_title(app: Application) -> laravel::Result<()> 
 
     // Assert
     command.assert_successful();
+    assert!(!titles().await?.contains_key(&1));
     assert!(Movie::find(movie_id).await?.is_none());
+    assert_eq!(TvShow::query().count().await?, 0);
+    let run = latest_run().await?;
+    assert_eq!((run.rows_kept, run.rows_changed, run.rows_removed), (99, 0, 1));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_matching_show_gets_its_imdb_values_once(app: Application) -> laravel::Result<()> {
+    // Arrange
+    app.travel_to(mid_year(2026));
+    create_show(1).await?;
+    create_show(2).await?;
+    let dir = fixture(&[
+        Fixture::new(1, "tvSeries").years(Some(1990), Some(2025)),
+        Fixture::new(2, "tvMiniSeries").rated(None),
+    ]);
+
+    // Act
+    let first = import(&app, &dir).await;
+    let first_run = latest_run().await?;
+    let second = import(&app, &dir).await;
+    let second_run = latest_run().await?;
+
+    // Assert
+    first.assert_successful();
+    second.assert_successful();
     let titles = titles().await?;
-    assert!(matches!(&*titles[&1].titleable, Titleable::TvShow(show) if show.kind == TvShowKind::TvSeries));
-    assert_eq!(TvShow::query().count().await?, 1);
-    assert_eq!(latest_run().await?.rows_changed, 1);
+    assert_eq!(titles.len(), 2);
+    let series = &titles[&1];
+    assert_eq!(show_kind(series), Some(TvShowKind::TvSeries));
+    let rating = "7.3".parse::<Decimal>()?;
+    assert_eq!(series._imdb_average_rating, Some(rating.clone()));
+    assert_eq!(series._imdb_num_votes, Some(1_000));
+    assert_eq!(
+        (series._imdb_start_year, series._imdb_end_year),
+        (Some(1990), Some(2025))
+    );
+    assert_eq!(
+        series.score,
+        score(Some(1_000), Some(&rating), Some(1990), Some(2025), 2026)
+    );
+    assert_eq!(show_kind(&titles[&2]), Some(TvShowKind::TvMiniSeries));
+    assert_eq!((first_run.rows_kept, first_run.rows_changed), (2, 2));
+    assert_eq!((second_run.rows_kept, second_run.rows_changed), (2, 0));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_show_missing_from_the_files_is_kept_and_cleared_once(app: Application) -> laravel::Result<()> {
+    // Arrange
+    let show = create_show(1).await?;
+    import(&app, &fixture(&[Fixture::new(1, "tvSeries")]))
+        .await
+        .assert_successful();
+    let dir = fixture(&[]);
+
+    // Act
+    let first = import(&app, &dir).await;
+    let first_run = latest_run().await?;
+    let second = import(&app, &dir).await;
+    let second_run = latest_run().await?;
+
+    // Assert
+    first.assert_successful();
+    second.assert_successful();
+    let titles = titles().await?;
+    assert_eq!(titles[&1].titleable_id, show.id);
+    assert_cleared(&titles[&1]);
+    assert_eq!((first_run.rows_changed, first_run.rows_removed), (1, 0));
+    assert_eq!((second_run.rows_changed, second_run.rows_removed), (0, 0));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_show_that_becomes_a_movie_is_kept_and_cleared(app: Application) -> laravel::Result<()> {
+    // Arrange
+    let show = create_show(1).await?;
+    import(&app, &fixture(&[Fixture::new(1, "tvSeries")]))
+        .await
+        .assert_successful();
+
+    // Act
+    let command = import(&app, &fixture(&[Fixture::new(1, "movie")])).await;
+
+    // Assert
+    command.assert_successful();
+    let titles = titles().await?;
+    assert_eq!(titles[&1].titleable_id, show.id);
+    assert_cleared(&titles[&1]);
+    assert_eq!(Movie::query().count().await?, 0);
+    let run = latest_run().await?;
+    assert_eq!((run.rows_kept, run.rows_changed, run.rows_removed), (0, 1, 0));
 
     Ok(())
 }
@@ -419,6 +532,53 @@ async fn removing_over_two_percent_fails_and_leaves_the_catalog_untouched(app: A
         "{:?}",
         run.error
     );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn shows_dont_raise_the_movie_removal_limit(app: Application) -> laravel::Result<()> {
+    // Arrange
+    let mut fixtures = movies(100);
+    for imdb_id in 101..=160 {
+        create_show(imdb_id).await?;
+        fixtures.push(Fixture::new(imdb_id, "tvSeries"));
+    }
+    import(&app, &fixture(&fixtures)).await.assert_successful();
+
+    // Act
+    let command = import(&app, &fixture(&fixtures[3..])).await;
+
+    // Assert
+    command.assert_failed();
+    assert_eq!(Movie::query().count().await?, 100);
+    let run = latest_run().await?;
+    assert_eq!(
+        run.error.as_deref(),
+        Some("The import would remove 3 of 100 IMDb movies, over the 2% limit")
+    );
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn losing_every_show_doesnt_fail_the_run(app: Application) -> laravel::Result<()> {
+    // Arrange
+    let mut fixtures = movies(10);
+    for imdb_id in 11..=15 {
+        create_show(imdb_id).await?;
+        fixtures.push(Fixture::new(imdb_id, "tvSeries"));
+    }
+    import(&app, &fixture(&fixtures)).await.assert_successful();
+
+    // Act
+    let command = import(&app, &fixture(&fixtures[..10])).await;
+
+    // Assert
+    command.assert_successful();
+    assert_eq!(TvShow::query().count().await?, 5);
+    let run = latest_run().await?;
+    assert_eq!((run.rows_changed, run.rows_removed), (5, 0));
 
     Ok(())
 }
