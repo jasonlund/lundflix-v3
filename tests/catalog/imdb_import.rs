@@ -10,6 +10,7 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use laravel::console::Signal;
 use laravel::http::client::{self, HttpFake, Request};
+use laravel::model::update;
 use laravel::numeric::Decimal;
 use laravel::testing::TestCommand;
 use laravel::testing::prelude::*;
@@ -319,6 +320,32 @@ async fn changed_titles_and_ratings_are_updated(app: Application) -> laravel::Re
     assert_eq!(titles[&2]._imdb_average_rating, Some("8.1".parse::<Decimal>()?));
     assert_eq!(titles[&2]._imdb_num_votes, Some(2_000));
     assert_eq!(latest_run().await?.rows_changed, 2);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_changed_movie_keeps_its_tmdb_data(app: Application) -> laravel::Result<()> {
+    // Arrange
+    let mut fixtures = movies(100);
+    import(&app, &fixture(&fixtures)).await.assert_successful();
+    let mut movie = Movie::find_or_fail(titles().await?[&1].titleable_id).await?;
+    update!(movie {
+        tmdb_id: 603u32,
+        _tmdb_overview: "A hacker learns the truth.",
+    })
+    .await?;
+    fixtures[0] = fixtures[0].clone().named("Renamed");
+
+    // Act
+    let command = import(&app, &fixture(&fixtures)).await;
+
+    // Assert
+    command.assert_successful();
+    let movie = Movie::find_or_fail(movie.id).await?;
+    assert_eq!(movie._imdb_primary_title, "Renamed");
+    assert_eq!(movie.tmdb_id, Some(603));
+    assert_eq!(movie._tmdb_overview.as_deref(), Some("A hacker learns the truth."));
 
     Ok(())
 }

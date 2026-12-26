@@ -23,3 +23,10 @@ pub struct Plex {
     #[env("PLEX_TOKEN", required)]
     pub token: String,
 }
+
+#[derive(Clone, Section)]
+pub struct Tmdb {
+    /// The API Read Access Token sent with every request to TMDB. Without it, none are sent.
+    #[env("TMDB_TOKEN")]
+    pub token: Option<String>,
+}

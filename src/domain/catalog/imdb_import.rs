@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use laravel::db;
+use laravel::db::{self, col};
 use laravel::model::{self, MorphType, create, update};
 use laravel::numeric::Decimal;
 use laravel::stream::TryStreamExt;
@@ -72,6 +72,45 @@ impl Stats {
     }
 }
 
+/// The IMDb columns of a title's movie or TV show. The import reads only these, so it never
+/// loads the data other sources keep on the same rows.
+enum Existing {
+    Movie(ImdbMovie),
+    TvShow(ImdbShow),
+}
+
+#[derive(db::FromRow)]
+struct ImdbMovie {
+    id: u64,
+    kind: MovieKind,
+    _imdb_primary_title: String,
+    _imdb_original_title: Option<String>,
+    _imdb_runtime_minutes: Option<i32>,
+    #[db(json)]
+    _imdb_genres: Vec<String>,
+}
+
+impl ImdbMovie {
+    const COLUMNS: [&str; 6] = [
+        "id",
+        "kind",
+        "_imdb_primary_title",
+        "_imdb_original_title",
+        "_imdb_runtime_minutes",
+        "_imdb_genres",
+    ];
+}
+
+#[derive(db::FromRow)]
+struct ImdbShow {
+    id: u64,
+    kind: Option<TvShowKind>,
+}
+
+impl ImdbShow {
+    const COLUMNS: [&str; 2] = ["id", "kind"];
+}
+
 /// The IMDb IDs in the catalog that the import hasn't matched to a row of their own type yet.
 struct Unmatched {
     movies: HashSet<u32>,
@@ -92,7 +131,6 @@ pub async fn import(basics: &Path, ratings: &Path) -> laravel::Result<RunCounts>
         }
         .into());
     }
-
     let basics = basics.to_owned();
     let year = laravel::now().year();
 
@@ -229,18 +267,12 @@ fn movie_detail(row: TitleRow, kind: MovieKind) -> MovieDetail {
 /// A row whose type differs from the catalog's is skipped, which leaves its ID in `unmatched`.
 async fn sync_batch(batch: Vec<Incoming>, unmatched: &mut Unmatched, year: i16) -> laravel::Result<(u64, u64)> {
     let ids = batch.iter().map(|title| title.imdb_id).collect::<Vec<_>>();
-    let mut existing = Title::query()
-        .filter(Title::imdb_id.is_in(ids))
-        .with(Title::titleable)
-        .get()
-        .await?
-        .into_iter()
-        .filter_map(|title| Some((title.imdb_id?, title)))
-        .collect::<HashMap<_, _>>();
+    let titles = Title::query().filter(Title::imdb_id.is_in(ids)).get().await?;
+    let mut existing = with_details(titles).await?;
 
     let (mut kept, mut changed) = (0, 0);
     for Incoming { imdb_id, detail, stats } in batch {
-        let Some(mut title) = existing.remove(&imdb_id) else {
+        let Some((mut title, current)) = existing.remove(&imdb_id) else {
             if let Detail::Movie(detail) = detail {
                 create_movie(imdb_id, detail, stats, year).await?;
                 kept += 1;
@@ -249,14 +281,14 @@ async fn sync_batch(batch: Vec<Incoming>, unmatched: &mut Unmatched, year: i16) 
             continue;
         };
 
-        let detail_changed = match (&mut *title.titleable, detail) {
-            (Titleable::Movie(movie), Detail::Movie(detail)) => {
+        let detail_changed = match (current, detail) {
+            (Existing::Movie(movie), Detail::Movie(detail)) => {
                 unmatched.movies.remove(&imdb_id);
-                sync_movie(movie, detail).await?
+                sync_movie(&movie, detail).await?
             }
-            (Titleable::TvShow(show), Detail::TvShow(kind)) => {
+            (Existing::TvShow(show), Detail::TvShow(kind)) => {
                 unmatched.shows.remove(&imdb_id);
-                sync_kind(show, Some(kind)).await?
+                sync_kind(&show, Some(kind)).await?
             }
             _ => continue,
         };
@@ -292,15 +324,49 @@ async fn create_movie(imdb_id: u32, detail: MovieDetail, stats: Stats, year: i16
     Ok(())
 }
 
+/// Pair each title with its movie's or show's IMDb columns, keyed by IMDb ID.
+async fn with_details(titles: Vec<Title>) -> laravel::Result<HashMap<u32, (Title, Existing)>> {
+    let (movie_ids, show_ids) = detail_ids(&titles);
+    let mut movies = db::table("movies")
+        .select(ImdbMovie::COLUMNS)
+        .filter(col("id").is_in(&movie_ids))
+        .get::<ImdbMovie>()
+        .await?
+        .into_iter()
+        .map(|movie| (movie.id, movie))
+        .collect::<HashMap<_, _>>();
+    let mut shows = db::table("tv_shows")
+        .select(ImdbShow::COLUMNS)
+        .filter(col("id").is_in(&show_ids))
+        .get::<ImdbShow>()
+        .await?
+        .into_iter()
+        .map(|show| (show.id, show))
+        .collect::<HashMap<_, _>>();
+
+    Ok(titles
+        .into_iter()
+        .filter_map(|title| {
+            let detail = if title.titleable_type.is::<Movie>() {
+                Existing::Movie(movies.remove(&title.titleable_id)?)
+            } else {
+                Existing::TvShow(shows.remove(&title.titleable_id)?)
+            };
+
+            Some((title.imdb_id?, (title, detail)))
+        })
+        .collect())
+}
+
 /// Update the movie if it differs from IMDb's copy, returning whether it did.
-async fn sync_movie(movie: &mut Movie, detail: MovieDetail) -> laravel::Result<bool> {
+async fn sync_movie(movie: &ImdbMovie, detail: MovieDetail) -> laravel::Result<bool> {
     let changed = movie.kind != detail.kind
         || movie._imdb_primary_title != detail.primary_title
         || movie._imdb_original_title != detail.original_title
         || movie._imdb_runtime_minutes != detail.runtime_minutes
-        || *movie._imdb_genres != detail.genres;
+        || movie._imdb_genres != detail.genres;
     if changed {
-        update!(movie {
+        update!(Movie::query().filter(Movie::id.eq(movie.id)) {
             kind: detail.kind,
             _imdb_primary_title: detail.primary_title,
             _imdb_original_title: detail.original_title,
@@ -314,10 +380,10 @@ async fn sync_movie(movie: &mut Movie, detail: MovieDetail) -> laravel::Result<b
 }
 
 /// Update the show's kind if it differs, returning whether it did.
-async fn sync_kind(show: &mut TvShow, kind: Option<TvShowKind>) -> laravel::Result<bool> {
+async fn sync_kind(show: &ImdbShow, kind: Option<TvShowKind>) -> laravel::Result<bool> {
     let changed = show.kind != kind;
     if changed {
-        update!(show { kind }).await?;
+        update!(TvShow::query().filter(TvShow::id.eq(show.id)) { kind }).await?;
     }
 
     Ok(changed)
@@ -350,8 +416,7 @@ async fn remove(imdb_ids: HashSet<u32>) -> laravel::Result<()> {
     let imdb_ids = imdb_ids.into_iter().collect::<Vec<_>>();
     for chunk in imdb_ids.chunks(BATCH_SIZE) {
         let titles = Title::query().filter(Title::imdb_id.is_in(chunk)).get().await?;
-        // The morph doesn't delete a title's movie with it...
-        let movie_ids = titles.iter().map(|title| title.titleable_id).collect::<Vec<_>>();
+        let (movie_ids, _) = detail_ids(&titles);
 
         Movie::query().filter(Movie::id.is_in(movie_ids)).delete().await?;
         Title::query().filter(Title::imdb_id.is_in(chunk)).delete().await?;
@@ -365,20 +430,27 @@ async fn clear_shows(imdb_ids: HashSet<u32>, year: i16) -> laravel::Result<u64> 
     let imdb_ids = imdb_ids.into_iter().collect::<Vec<_>>();
     let mut cleared = 0;
     for chunk in imdb_ids.chunks(BATCH_SIZE) {
-        let titles = Title::query()
-            .filter(Title::imdb_id.is_in(chunk))
-            .with(Title::titleable)
-            .get()
-            .await?;
-        for mut title in titles {
-            let Titleable::TvShow(show) = &mut *title.titleable else {
+        let titles = Title::query().filter(Title::imdb_id.is_in(chunk)).get().await?;
+        for (mut title, current) in with_details(titles).await?.into_values() {
+            let Existing::TvShow(show) = current else {
                 continue;
             };
-            let kind_changed = sync_kind(show, None).await?;
+            let kind_changed = sync_kind(&show, None).await?;
             let stats_changed = sync_stats(&mut title, Stats::default(), year).await?;
             cleared += u64::from(kind_changed || stats_changed);
         }
     }
 
     Ok(cleared)
+}
+
+/// The IDs of the titles' movies and TV shows, which the morph doesn't delete with them.
+fn detail_ids(titles: &[Title]) -> (Vec<u64>, Vec<u64>) {
+    let (movies, shows): (Vec<&Title>, Vec<&Title>) =
+        titles.iter().partition(|title| title.titleable_type.is::<Movie>());
+
+    (
+        movies.iter().map(|title| title.titleable_id).collect(),
+        shows.iter().map(|title| title.titleable_id).collect(),
+    )
 }

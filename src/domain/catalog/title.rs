@@ -5,6 +5,10 @@ use laravel::time::Timestamp;
 use super::{Movie, TvShow};
 
 #[morph]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a morph's variants must hold their models directly"
+)]
 pub enum Titleable {
     Movie(Movie),
     TvShow(TvShow),
