@@ -30,3 +30,14 @@ pub struct Tmdb {
     #[env("TMDB_TOKEN")]
     pub token: Option<String>,
 }
+
+#[derive(Clone, Section)]
+pub struct Downloads {
+    /// Sent to the download source as its `uid` cookie. Without both cookies, it can't be used.
+    #[env("DOWNLOADS_UID")]
+    pub uid: Option<String>,
+
+    /// Sent to the download source as its `pass` cookie.
+    #[env("DOWNLOADS_PASS")]
+    pub pass: Option<String>,
+}
