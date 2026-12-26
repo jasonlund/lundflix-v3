@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use laravel::db;
+use laravel::db::{self, col};
 use laravel::model::{self, create, update};
 use laravel::numeric::Decimal;
 use laravel::stream::TryStreamExt;
@@ -42,6 +42,55 @@ struct Incoming {
     num_votes: Option<u32>,
     start_year: Option<i16>,
     end_year: Option<i16>,
+}
+
+/// The IMDb columns of a title's movie or TV show. The import reads only these, so it never
+/// loads the data other sources keep on the same rows.
+enum Existing {
+    Movie(ImdbMovie),
+    TvShow(ImdbShow),
+}
+
+#[derive(db::FromRow)]
+struct ImdbMovie {
+    id: u64,
+    kind: MovieKind,
+    _imdb_primary_title: String,
+    _imdb_original_title: Option<String>,
+    _imdb_runtime_minutes: Option<i32>,
+    #[db(json)]
+    _imdb_genres: Vec<String>,
+}
+
+impl ImdbMovie {
+    const COLUMNS: [&str; 6] = [
+        "id",
+        "kind",
+        "_imdb_primary_title",
+        "_imdb_original_title",
+        "_imdb_runtime_minutes",
+        "_imdb_genres",
+    ];
+}
+
+#[derive(db::FromRow)]
+struct ImdbShow {
+    id: u64,
+    kind: TvShowKind,
+    _imdb_primary_title: String,
+    _imdb_original_title: Option<String>,
+    #[db(json)]
+    _imdb_genres: Vec<String>,
+}
+
+impl ImdbShow {
+    const COLUMNS: [&str; 5] = [
+        "id",
+        "kind",
+        "_imdb_primary_title",
+        "_imdb_original_title",
+        "_imdb_genres",
+    ];
 }
 
 enum Detail {
@@ -190,14 +239,8 @@ fn incoming(row: TitleRow, ratings: &HashMap<u32, (u8, u32)>) -> Incoming {
 /// Write the batch's new and changed titles, returning how many were written.
 async fn sync_batch(batch: Vec<Incoming>, remaining: &mut HashSet<u32>, year: i16) -> laravel::Result<u64> {
     let ids = batch.iter().map(|title| title.imdb_id).collect::<Vec<_>>();
-    let mut existing = Title::query()
-        .filter(Title::imdb_id.is_in(ids))
-        .with(Title::titleable)
-        .get()
-        .await?
-        .into_iter()
-        .filter_map(|title| Some((title.imdb_id?, title)))
-        .collect::<HashMap<_, _>>();
+    let titles = Title::query().filter(Title::imdb_id.is_in(ids)).get().await?;
+    let mut existing = with_details(titles).await?;
 
     let mut changed = 0;
     for incoming in batch {
@@ -207,7 +250,7 @@ async fn sync_batch(batch: Vec<Incoming>, remaining: &mut HashSet<u32>, year: i1
                 create_title(incoming, year).await?;
                 true
             }
-            Some(title) => sync_title(title, incoming, year).await?,
+            Some((title, detail)) => sync_title(title, detail, incoming, year).await?,
         };
         changed += u64::from(written);
     }
@@ -271,17 +314,51 @@ async fn create_title(incoming: Incoming, year: i16) -> laravel::Result<()> {
     Ok(())
 }
 
+/// Pair each title with its movie's or show's IMDb columns, keyed by IMDb ID.
+async fn with_details(titles: Vec<Title>) -> laravel::Result<HashMap<u32, (Title, Existing)>> {
+    let (movie_ids, show_ids) = detail_ids(&titles);
+    let mut movies = db::table("movies")
+        .select(ImdbMovie::COLUMNS)
+        .filter(col("id").is_in(&movie_ids))
+        .get::<ImdbMovie>()
+        .await?
+        .into_iter()
+        .map(|movie| (movie.id, movie))
+        .collect::<HashMap<_, _>>();
+    let mut shows = db::table("tv_shows")
+        .select(ImdbShow::COLUMNS)
+        .filter(col("id").is_in(&show_ids))
+        .get::<ImdbShow>()
+        .await?
+        .into_iter()
+        .map(|show| (show.id, show))
+        .collect::<HashMap<_, _>>();
+
+    Ok(titles
+        .into_iter()
+        .filter_map(|title| {
+            let detail = if title.titleable_type.is::<Movie>() {
+                Existing::Movie(movies.remove(&title.titleable_id)?)
+            } else {
+                Existing::TvShow(shows.remove(&title.titleable_id)?)
+            };
+
+            Some((title.imdb_id?, (title, detail)))
+        })
+        .collect())
+}
+
 /// Update an existing title from its incoming copy, returning whether anything was written.
-async fn sync_title(mut title: Title, incoming: Incoming, year: i16) -> laravel::Result<bool> {
-    let detail_changed = match (&mut *title.titleable, &incoming.detail) {
-        (Titleable::Movie(movie), Detail::Movie { kind, runtime_minutes }) => {
+async fn sync_title(mut title: Title, detail: Existing, incoming: Incoming, year: i16) -> laravel::Result<bool> {
+    let detail_changed = match (detail, &incoming.detail) {
+        (Existing::Movie(movie), Detail::Movie { kind, runtime_minutes }) => {
             let changed = movie.kind != *kind
                 || movie._imdb_primary_title != incoming.primary_title
                 || movie._imdb_original_title != incoming.original_title
                 || movie._imdb_runtime_minutes != *runtime_minutes
-                || *movie._imdb_genres != incoming.genres;
+                || movie._imdb_genres != incoming.genres;
             if changed {
-                update!(movie {
+                update!(Movie::query().filter(Movie::id.eq(movie.id)) {
                     kind: *kind,
                     _imdb_primary_title: &incoming.primary_title,
                     _imdb_original_title: incoming.original_title.as_deref(),
@@ -292,13 +369,13 @@ async fn sync_title(mut title: Title, incoming: Incoming, year: i16) -> laravel:
             }
             changed
         }
-        (Titleable::TvShow(show), Detail::TvShow { kind }) => {
+        (Existing::TvShow(show), Detail::TvShow { kind }) => {
             let changed = show.kind != *kind
                 || show._imdb_primary_title != incoming.primary_title
                 || show._imdb_original_title != incoming.original_title
-                || *show._imdb_genres != incoming.genres;
+                || show._imdb_genres != incoming.genres;
             if changed {
-                update!(show {
+                update!(TvShow::query().filter(TvShow::id.eq(show.id)) {
                     kind: *kind,
                     _imdb_primary_title: &incoming.primary_title,
                     _imdb_original_title: incoming.original_title.as_deref(),
