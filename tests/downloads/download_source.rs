@@ -16,15 +16,18 @@ fn index_page() -> String {
 }
 
 fn page_with(rows: &str) -> String {
-    format!(r#"<table id="{RESULTS_TABLE_ID}"><thead><tr><th><tbody>{rows}</table>"#)
+    format!(
+        r#"<a href="?101">Movie/4K</a>
+        <table id="{RESULTS_TABLE_ID}"><thead><tr><th><tbody>{rows}</table>"#
+    )
 }
 
 fn row(details: &str) -> String {
     format!(
-        r##"<tr><td class="i p72"><a href="#"><img alt="Movie/4K"></a>
+        r#"<tr><td class="i p72"><a href="?101"></a>
         <td class="al"><a href="/t/10">The Guest 2014</a><div class="sub">{details}</div>
         <td><td><a href="/download.php/10/The.Guest.2014.download"></a><td>
-        <td>1.5 GB<td>1,234<td>5,678<td>9</tr>"##
+        <td>1.5 GB<td>1,234<td>5,678<td>9</tr>"#
     )
 }
 
@@ -32,7 +35,7 @@ fn row(details: &str) -> String {
 fn page_with_unreadable_rows(count: usize) -> String {
     let page = index_page();
     let mut rows = page.split("</tr>");
-    let unreadable = rows.by_ref().take(count).map(|row| row.replace("B<td>", "?<td>"));
+    let unreadable = rows.by_ref().take(count).map(|row| row.replace("B<td", "?<td"));
 
     unreadable
         .collect::<Vec<_>>()
@@ -70,42 +73,38 @@ async fn a_page_of_the_index_is_read(app: Application) -> laravel::Result<()> {
     // Assert
     assert_eq!(rows.len(), 20);
     assert_eq!(
-        rows[1],
+        rows[2],
         IndexRow {
-            id: 7_563_850,
-            name: "R a M S09E08 720p 10bit WEBRip 2CH x265 HEVC-PSA".to_owned(),
-            filename: "R a M S09E08 720p 10bit WEBRip 2CH x265 HEVC-PSA".to_owned(),
+            id: 7_953_891,
+            name: "The Other Bennet Sister S01E01 1080p WEB H264-OUTPOST31".to_owned(),
+            filename: "The.Other.Bennet.Sister.S01E01.1080p.WEB.H264-OUTPOST31".to_owned(),
             category: Category::Tv,
             subcategory: "TV/Web-DL".to_owned(),
-            size: 119_537_664,
-            completed: 9,
-            availability: 4,
-            demand: 1,
+            size: 2_244_120_412,
+            completed: 11,
+            availability: 10,
+            demand: 6,
             free: false,
-            uploader: Some("Juniper".to_owned()),
-            published_at: seconds_before(now, 276),
+            uploader: Some("Marlowe".to_owned()),
+            published_at: seconds_before(now, 270),
         }
     );
     assert_eq!(
-        rows[4],
+        rows[3],
         IndexRow {
-            id: 7_563_829,
-            name: "Kronks New Groove 2005 BluRay 1080p DTS-HD MA 5 1 AVC REMUX-FraMeSToR".to_owned(),
-            filename: "Kronks New Groove 2005 BluRay 1080p DTS-HD MA 5 1 AVC REMUX-FraMeSToR".to_owned(),
+            id: 7_953_889,
+            name: "Locked In 2023 DV 2160p WEB H265-RVKD".to_owned(),
+            filename: "Locked.In.2023.DV.2160p.WEB.H265-RVKD".to_owned(),
             category: Category::Movies,
-            subcategory: "Movie/HD/Bluray".to_owned(),
-            size: 19_219_978_650,
-            completed: 35,
-            availability: 23,
-            demand: 20,
+            subcategory: "Movie/4K".to_owned(),
+            size: 14_066_017_894,
+            completed: 7,
+            availability: 8,
+            demand: 17,
             free: true,
-            uploader: Some("Juniper".to_owned()),
-            published_at: seconds_before(now, 1_338),
+            uploader: Some("Marlowe".to_owned()),
+            published_at: seconds_before(now, 282),
         }
-    );
-    assert_eq!(
-        rows[19].filename,
-        "Underwater.2020.4k.HDR.(7680x2160).DTS-HD.MA.7.1_3D.FSBS"
     );
     http.assert_sent_count(1);
     http.assert_sent(|request| {
@@ -248,9 +247,44 @@ async fn a_tenth_of_the_rows_can_be_unreadable(_app: Application) -> laravel::Re
 
     // Assert
     assert_eq!(rows.len(), 18);
-    assert_eq!(rows[0].id, 7_563_844);
+    assert_eq!(rows[0].id, 7_953_891);
 
     Ok(())
+}
+
+#[laravel::test]
+async fn a_row_whose_category_is_not_listed_is_unreadable(_app: Application) -> laravel::Result<()> {
+    // Arrange
+    let _http = fake_source(index_page().replace(r#"<a href="?4">TV/Xvid</a>"#, ""));
+
+    // Act
+    let rows = new_client().index(1).await?;
+
+    // Assert
+    assert_eq!(rows.len(), 19);
+    assert!(rows.iter().all(|row| !row.name.contains("XviD")));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_missing_category_list_is_a_layout_change(_app: Application) {
+    // Arrange
+    let page = index_page();
+    let table = page.find("<table").unwrap();
+    let _http = fake_source(&page[table..]);
+
+    // Act
+    let result = new_client().index(1).await;
+
+    // Assert
+    assert!(matches!(
+        result,
+        Err(DownloadSourceError::LayoutChanged(LayoutChange::UnreadableRows {
+            unreadable: 20,
+            total: 20
+        }))
+    ));
 }
 
 #[laravel::test]

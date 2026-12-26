@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::time::Duration;
 
 use laravel::time::Timestamp;
@@ -26,7 +27,7 @@ pub struct IndexRow {
     /// The download's filename, without its extension.
     pub filename: String,
     pub category: Category,
-    /// The source's own name for it, such as `TV/Web-DL`.
+    /// The name in the source's category list, such as `TV/Web-DL`.
     pub subcategory: String,
     /// In bytes, though the source rounds it to about three digits.
     pub size: u64,
@@ -59,9 +60,10 @@ pub(super) fn read_rows(html: &str, now: Timestamp) -> Result<Vec<IndexRow>, Lay
         .select(&selector(&format!("table#{RESULTS_TABLE_ID}")))
         .next()
         .ok_or(LayoutChange::MissingTable)?;
+    let subcategories = read_subcategories(&document);
     let results: Vec<_> = table
         .select(&selector("tbody > tr"))
-        .map(|row| read_row(row, now))
+        .map(|row| read_row(row, &subcategories, now))
         .collect();
 
     let total = results.len();
@@ -81,7 +83,17 @@ pub(super) fn read_rows(html: &str, now: Timestamp) -> Result<Vec<IndexRow>, Lay
     Ok(rows)
 }
 
-fn read_row(row: ElementRef, now: Timestamp) -> Option<IndexRow> {
+/// Read the category list above the results table, which gives the name for each number.
+fn read_subcategories(document: &Html) -> HashMap<u32, String> {
+    document
+        .select(&selector(&format!(r#"a[href^="?"], table#{RESULTS_TABLE_ID}"#)))
+        .take_while(|element| element.value().name() == "a")
+        .filter_map(|link| Some((read_subcategory_id(link)?, text(link))))
+        .filter(|(_, name)| !name.is_empty())
+        .collect()
+}
+
+fn read_row(row: ElementRef, subcategories: &HashMap<u32, String>, now: Timestamp) -> Option<IndexRow> {
     let cells: Vec<_> = row.child_elements().collect();
     let [icon, title, _, file, _, size, completed, availability, demand] = cells[..] else {
         return None;
@@ -94,10 +106,9 @@ fn read_row(row: ElementRef, now: Timestamp) -> Option<IndexRow> {
         name: Some(text(link)).filter(|name| !name.is_empty())?,
         filename: read_filename(find(file, "a[href]")?.attr("href")?)?,
         category: read_category(icon)?,
-        subcategory: find(icon, "img[alt]")?
-            .attr("alt")
-            .filter(|name| !name.is_empty())?
-            .to_owned(),
+        subcategory: subcategories
+            .get(&read_subcategory_id(find(icon, "a[href]")?)?)?
+            .clone(),
         size: read_size(&text(size))?,
         completed: read_count(&text(completed))?,
         availability: read_count(&text(availability))?,
@@ -114,6 +125,11 @@ fn read_category(icon: ElementRef) -> Option<Category> {
         "p73" => Some(Category::Tv),
         _ => None,
     })
+}
+
+/// Read the number from a category link such as `?48`.
+fn read_subcategory_id(link: ElementRef) -> Option<u32> {
+    link.attr("href")?.strip_prefix('?')?.parse().ok()
 }
 
 fn read_filename(href: &str) -> Option<String> {
