@@ -176,6 +176,7 @@ pub async fn import(basics: &Path, ratings: &Path) -> laravel::Result<RunCounts>
             changed: u32::try_from(changed)?,
             removed: u32::try_from(removed)?,
             malformed: u32::try_from(titles.malformed + ratings.malformed)?,
+            failed: 0,
         })
     }))
     .await

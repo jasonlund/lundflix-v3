@@ -1,33 +1,65 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use laravel::console::{Console, command};
+use laravel::console::{Console, Shutdown, clap};
+use laravel::container::Inject;
 use laravel::task;
+use laravel::time::{Span, ToSpan};
 use tempfile::TempPath;
 
 use super::imdb_import::{self, BASICS, ImportError, RATINGS};
 use super::services::imdb::{DATASETS_URL, Download, ImdbError, download};
+use super::services::tmdb::TmdbClient;
+use super::tmdb_import;
 use crate::domain::sources::runs::{ImportRun, RunCounts, SourceFile};
 
-/// Import IMDb's title datasets into the catalog.
-#[command("imdb:import", isolated)]
-pub async fn import_imdb(
+/// Import IMDb's title datasets into the catalog, then fetch the movies that are due from TMDB.
+#[derive(clap::Parser)]
+#[command(name = "imdb:import")]
+pub struct ImportImdb {
     /// Read title.basics.tsv.gz and title.ratings.tsv.gz from this directory instead of IMDb.
     #[arg(long, value_name = "DIR")]
     from: Option<PathBuf>,
     /// Download and import the datasets even if they haven't changed.
     #[arg(long, conflicts_with = "from")]
     force: bool,
+}
+
+#[laravel::console::command(isolated)]
+impl ImportImdb {
+    /// Fetching every movie from TMDB for the first time takes at least 4.5 hours.
+    fn isolation_lock_expires_at(&self) -> Span {
+        12.hours()
+    }
+
+    async fn handle(self, tmdb: Inject<TmdbClient>, console: &mut Console) -> laravel::Result<()> {
+        // Without this, Ctrl+C would leave the downloads on disk and the run marked as running...
+        let shutdown = console.trap_shutdown()?;
+        import_imdb(self.from.as_deref(), self.force, &shutdown, console).await?;
+
+        // The IMDb import is already done and recorded, so nothing here may fail the command...
+        if tmdb.has_token()
+            && let Err(error) = import_tmdb(&tmdb, &shutdown, console).await
+        {
+            laravel::report(error);
+        }
+
+        Ok(())
+    }
+}
+
+async fn import_imdb(
+    from: Option<&Path>,
+    force: bool,
+    shutdown: &Shutdown,
     console: &mut Console,
 ) -> laravel::Result<()> {
-    // Without this, Ctrl+C would leave the downloads on disk and the run marked as running...
-    let shutdown = console.trap_shutdown()?;
     let mut run = ImportRun::start("imdb").await?;
 
     let result = task::select! {
         biased;
         _ = shutdown.wait() => Err(ImportError::Interrupted.into()),
-        result = import(&mut run, from.as_deref(), force) => result,
+        result = import(&mut run, from, force) => result,
     };
 
     match result {
@@ -50,6 +82,39 @@ pub async fn import_imdb(
             run.fail(&error).await?;
 
             Err(error)
+        }
+    }
+}
+
+async fn import_tmdb(tmdb: &TmdbClient, shutdown: &Shutdown, console: &mut Console) -> laravel::Result<()> {
+    let mut run = ImportRun::start("tmdb").await?;
+
+    let result = task::select! {
+        biased;
+        _ = shutdown.wait() => None,
+        result = tmdb_import::import(&mut run, tmdb) => Some(result),
+    };
+
+    match result {
+        Some(Ok(counts)) => {
+            run.finish(counts).await?;
+            console.success(format!(
+                "Fetched {} of {} movies from TMDB: {} changed, {} removed, {} failed.",
+                counts.kept, counts.read, counts.changed, counts.removed, counts.failed
+            ));
+
+            Ok(())
+        }
+        Some(Err(error)) => {
+            run.fail(&error).await?;
+
+            Err(error)
+        }
+        None => {
+            run.fail(&ImportError::Interrupted.into()).await?;
+            tracing::info!("The TMDB import was interrupted, and the next run continues from there");
+
+            Ok(())
         }
     }
 }

@@ -56,10 +56,12 @@ pub struct ImportRun {
     pub rows_removed: u32,
     #[default]
     pub rows_malformed: u32,
+    #[default]
+    pub rows_failed: u32,
     pub error: Option<String>,
 }
 
-/// What a run read and wrote, recorded when it succeeds.
+/// What a run read and wrote. A run that saves as it goes records these along the way, and any other when it succeeds.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RunCounts {
     pub read: u32,
@@ -67,6 +69,7 @@ pub struct RunCounts {
     pub changed: u32,
     pub removed: u32,
     pub malformed: u32,
+    pub failed: u32,
 }
 
 impl ImportRun {
@@ -92,15 +95,25 @@ impl ImportRun {
         update!(self { files }).await
     }
 
-    pub async fn finish(&mut self, counts: RunCounts) -> laravel::Result<()> {
+    /// Record what the run has saved so far, so its counts are right even if it never finishes.
+    pub async fn record_counts(&mut self, counts: RunCounts) -> laravel::Result<()> {
         update!(self {
-            status: RunStatus::Succeeded,
-            finished_at: laravel::now(),
             rows_read: counts.read,
             rows_kept: counts.kept,
             rows_changed: counts.changed,
             rows_removed: counts.removed,
             rows_malformed: counts.malformed,
+            rows_failed: counts.failed,
+        })
+        .await
+    }
+
+    pub async fn finish(&mut self, counts: RunCounts) -> laravel::Result<()> {
+        self.record_counts(counts).await?;
+
+        update!(self {
+            status: RunStatus::Succeeded,
+            finished_at: laravel::now(),
         })
         .await
     }
@@ -114,7 +127,7 @@ impl ImportRun {
         .await
     }
 
-    /// The run's writes were rolled back, so its counts stay at zero.
+    /// The run's counts stay as last recorded, or at zero if it recorded none.
     pub async fn fail(&mut self, error: &laravel::Error) -> laravel::Result<()> {
         let message = error.chain().map(ToString::to_string).collect::<Vec<_>>().join(": ");
 

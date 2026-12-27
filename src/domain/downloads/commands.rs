@@ -1,10 +1,14 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use laravel::console::{Console, command};
+use laravel::console::{Console, clap, command};
+use laravel::container::Inject;
 use laravel::task;
+use laravel::time::{Span, ToSpan};
 
 use super::index_import::{self, ImportError};
+use super::services::download_source::{DownloadSourceClient, LAST_PAGE};
+use super::sync::{self, PageLimits};
 use crate::domain::sources::runs::{ImportRun, RunCounts, SourceFile};
 
 /// Load a full dump of the download source's index into the empty downloads table.
@@ -46,4 +50,34 @@ async fn import(run: &mut ImportRun, from: &Path) -> laravel::Result<RunCounts> 
     run.record_files(BTreeMap::from([(name, file)])).await?;
 
     index_import::import(from).await
+}
+
+/// Bring the downloads table up to date with the download source's newest downloads.
+#[derive(clap::Parser)]
+#[command(name = "downloads:sync")]
+pub struct SyncDownloads {
+    /// Read at least this many pages, even when they have nothing new.
+    #[arg(
+        long,
+        value_name = "COUNT",
+        default_value_t = 1,
+        value_parser = clap::value_parser!(u32).range(1..=i64::from(LAST_PAGE)),
+    )]
+    pages: u32,
+}
+
+#[laravel::console::command(isolated)]
+impl SyncDownloads {
+    fn isolation_lock_expires_at(&self) -> Span {
+        30.minutes()
+    }
+
+    async fn handle(self, source: Inject<DownloadSourceClient>) -> laravel::Result<()> {
+        let limits = PageLimits {
+            min: self.pages,
+            max: LAST_PAGE,
+        };
+
+        sync::sync(&source, limits).await
+    }
 }
