@@ -1,6 +1,7 @@
 use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, inertia, model};
 
+use crate::domain::catalog::ImportImdb;
 use crate::domain::downloads::commands::SyncDownloads;
 use crate::http::middleware::{HandleInertiaRequests, example_middleware};
 use crate::models::User;
@@ -15,15 +16,16 @@ pub fn configure() -> ApplicationBuilder {
         .with_auth(|auth, _| {
             auth.session::<model::Users<User>>();
         })
+        .with_commands(|commands, _| {
+            commands.add::<ImportImdb>();
+            commands.add::<SyncDownloads>();
+        })
         .with_routing(|routing, _| {
             routing
                 .web(routes::web::routes)
                 .api(routes::api::routes)
                 .channels(routes::channels::routes)
                 .health("/up");
-        })
-        .with_commands(|commands, _| {
-            commands.add::<SyncDownloads>();
         })
         .with_middleware(|middleware, _| {
             // Ploi's NGINX runs on the same server and passes each request on from there...

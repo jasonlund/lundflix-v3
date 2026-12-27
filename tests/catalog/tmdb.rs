@@ -1,14 +1,23 @@
 use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
 
 use app::domain::catalog::services::tmdb::{Collection, MovieDetails, MovieId, ReleaseDate, TmdbClient, TmdbError};
 use laravel::http::Method;
 use laravel::http::client::{self, FakeHandler, HttpFake};
+use laravel::task;
 use laravel::testing::prelude::*;
 use laravel::time::civil::date;
 
 const MOVIE: MovieId = MovieId::Tmdb(278);
 
-fn fake_tmdb(answer: impl Into<FakeHandler>) -> HttpFake {
+/// The application with the TMDB token that other tests leave blank, so they can't reach the real TMDB.
+pub fn with_token() -> Application {
+    app::testing::configure()
+        .with_env("TMDB_TOKEN", "testing-token")
+        .create()
+}
+
+pub fn fake_tmdb(answer: impl Into<FakeHandler>) -> HttpFake {
     client::fake()
         .with("api.themoviedb.org/3/*", answer)
         .prevent_stray_requests()
@@ -18,7 +27,7 @@ fn bare_movie() -> serde_json::Value {
     json!({ "id": 278, "release_dates": { "results": [] } })
 }
 
-#[laravel::test]
+#[laravel::test(app = with_token)]
 async fn a_movie_has_its_details_and_every_release_date(app: Application) -> laravel::Result<()> {
     // Arrange
     let _http = fake_tmdb(json!({
@@ -122,7 +131,7 @@ async fn a_movie_has_its_details_and_every_release_date(app: Application) -> lar
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = with_token)]
 async fn movies_are_requested_by_imdb_or_tmdb_id_with_the_token(app: Application) -> laravel::Result<()> {
     // Arrange
     let http = fake_tmdb(bare_movie());
@@ -149,7 +158,7 @@ async fn movies_are_requested_by_imdb_or_tmdb_id_with_the_token(app: Application
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = with_token)]
 async fn a_movie_can_lack_release_dates_and_optional_details(app: Application) -> laravel::Result<()> {
     // Arrange
     let _http = fake_tmdb(json!({
@@ -188,7 +197,7 @@ async fn a_movie_can_lack_release_dates_and_optional_details(app: Application) -
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = with_token)]
 async fn a_missing_or_malformed_imdb_id_is_none(app: Application) -> laravel::Result<()> {
     for imdb_id in [json!(null), json!("nm0000151")] {
         // Arrange
@@ -207,7 +216,7 @@ async fn a_missing_or_malformed_imdb_id_is_none(app: Application) -> laravel::Re
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = with_token)]
 async fn a_response_without_release_dates_is_unreadable(app: Application) {
     // Arrange
     let _http = fake_tmdb(json!({ "id": 278 }));
@@ -223,7 +232,7 @@ async fn a_response_without_release_dates_is_unreadable(app: Application) {
     assert_eq!(url, "https://api.themoviedb.org/3/movie/278");
 }
 
-#[laravel::test]
+#[laravel::test(app = with_token)]
 async fn a_movie_tmdb_doesnt_have_is_none(app: Application) -> laravel::Result<()> {
     // Arrange
     let http = fake_tmdb(404);
@@ -239,7 +248,7 @@ async fn a_movie_tmdb_doesnt_have_is_none(app: Application) -> laravel::Result<(
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = with_token)]
 async fn an_imdb_id_tmdb_doesnt_have_is_none(app: Application) -> laravel::Result<()> {
     // Arrange
     let http = fake_tmdb(client::sequence().push(404).push(json!({ "movie_results": [] })));
@@ -256,7 +265,7 @@ async fn an_imdb_id_tmdb_doesnt_have_is_none(app: Application) -> laravel::Resul
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = with_token)]
 async fn a_broken_imdb_lookup_isnt_mistaken_for_a_missing_movie(app: Application) {
     // Arrange
     let _http = fake_tmdb(
@@ -278,7 +287,7 @@ async fn a_broken_imdb_lookup_isnt_mistaken_for_a_missing_movie(app: Application
     ));
 }
 
-#[laravel::test]
+#[laravel::test(app = with_token)]
 async fn a_missing_imdb_id_that_cant_be_checked_is_an_error(app: Application) {
     // Arrange
     let _http = fake_tmdb(client::sequence().push(404).when_empty(500));
@@ -291,7 +300,7 @@ async fn a_missing_imdb_id_that_cant_be_checked_is_an_error(app: Application) {
     assert!(matches!(result, Err(TmdbError::RequestFailed { .. })));
 }
 
-#[laravel::test]
+#[laravel::test(app = with_token)]
 async fn a_rate_limited_request_is_retried(app: Application) -> laravel::Result<()> {
     // Arrange
     let http = fake_tmdb(client::sequence().push(429).push(bare_movie()));
@@ -307,7 +316,7 @@ async fn a_rate_limited_request_is_retried(app: Application) -> laravel::Result<
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = with_token)]
 async fn failed_connections_and_server_errors_are_retried(app: Application) -> laravel::Result<()> {
     // Arrange
     let http = fake_tmdb(
@@ -328,7 +337,7 @@ async fn failed_connections_and_server_errors_are_retried(app: Application) -> l
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = with_token)]
 async fn a_request_is_given_up_after_three_attempts(app: Application) {
     // Arrange
     let http = fake_tmdb(500);
@@ -347,7 +356,7 @@ async fn a_request_is_given_up_after_three_attempts(app: Application) {
     http.assert_sent_count(3);
 }
 
-#[laravel::test]
+#[laravel::test(app = with_token)]
 async fn a_rejected_token_is_an_authentication_failure(app: Application) {
     // Arrange
     let http = fake_tmdb(401);
@@ -378,7 +387,7 @@ async fn nothing_is_requested_without_a_token(_app: Application) {
     http.assert_nothing_sent();
 }
 
-#[laravel::test]
+#[laravel::test(app = with_token)]
 async fn changed_movies_come_from_every_page_without_adult_ones(app: Application) -> laravel::Result<()> {
     // Arrange
     let http = fake_tmdb(
@@ -413,7 +422,7 @@ async fn changed_movies_come_from_every_page_without_adult_ones(app: Application
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = with_token)]
 async fn a_failed_page_fails_the_whole_change_list(app: Application) {
     for status in [404, 500] {
         // Arrange
@@ -433,4 +442,26 @@ async fn a_failed_page_fails_the_whole_change_list(app: Application) {
         };
         assert_eq!(source.response().unwrap().status(), status);
     }
+}
+
+#[laravel::test]
+async fn requests_made_together_start_at_most_25_a_second(_app: Application) -> laravel::Result<()> {
+    // Arrange
+    let http = fake_tmdb(bare_movie());
+    let tmdb = TmdbClient::new(Some("testing-token"));
+    let started = Instant::now();
+
+    // Act
+    task::try_join!(
+        tmdb.movie(MOVIE),
+        tmdb.movie(MOVIE),
+        tmdb.movie(MOVIE),
+        tmdb.movie(MOVIE)
+    )?;
+
+    // Assert
+    http.assert_sent_count(4);
+    assert!(started.elapsed() >= Duration::from_millis(120));
+
+    Ok(())
 }
