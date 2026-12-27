@@ -174,7 +174,7 @@ async fn a_found_movie_gets_every_column_and_its_old_release_dates_are_replaced(
     app: Application,
 ) -> laravel::Result<()> {
     // Arrange
-    app.freeze_time();
+    app.freeze_second();
     let mut movie = create_movie(2_980_592, 1_000).await?;
     update!(movie {
         _tmdb_release_dates: vec![TmdbCountryReleases {
@@ -347,7 +347,7 @@ async fn a_movie_tmdb_doesnt_have_loses_its_old_data_and_isnt_asked_about_the_ne
     app: Application,
 ) -> laravel::Result<()> {
     // Arrange
-    app.freeze_time();
+    app.freeze_second();
     let mut movie = create_movie(1, 1_000).await?;
     give_old_tmdb_data(&mut movie, 1_001).await?;
     create_movie(2, 500).await?;
