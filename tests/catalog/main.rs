@@ -1,7 +1,10 @@
 mod air_time;
+mod episode;
 mod imdb;
 mod imdb_import;
 mod movie;
 mod title;
 mod tmdb;
+mod tv_season;
+mod tv_show;
 mod tvmaze;
