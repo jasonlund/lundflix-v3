@@ -2,6 +2,7 @@ use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, inertia, model};
 
 use crate::domain::catalog::ImportImdb;
+use crate::domain::downloads::commands::SyncDownloads;
 use crate::http::middleware::{HandleInertiaRequests, example_middleware};
 use crate::models::User;
 use crate::routes;
@@ -17,6 +18,7 @@ pub fn configure() -> ApplicationBuilder {
         })
         .with_commands(|commands, _| {
             commands.add::<ImportImdb>();
+            commands.add::<SyncDownloads>();
         })
         .with_routing(|routing, _| {
             routing

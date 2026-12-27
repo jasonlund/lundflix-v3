@@ -19,6 +19,13 @@ fn schedule(schedule: &mut Schedule) {
         .daily_at("14:00")
         .without_overlapping_for(3.hours())
         .on_one_runner();
+
+    // The command's own lock keeps these two from overlapping, which the scheduler's locks wouldn't...
+    schedule.command("downloads:sync").every_two_minutes().on_one_runner();
+    schedule
+        .command("downloads:sync --pages 40")
+        .daily_at("09:31")
+        .on_one_runner();
 }
 
 async fn notify_recently_added(plex: Inject<PlexClient>) -> laravel::Result<()> {

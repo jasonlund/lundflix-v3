@@ -8,27 +8,11 @@ use laravel::http::client::{self, FakeHandler, HttpFake};
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 
-const SIGNED_OUT_PAGE: &str = include_str!("pages/signed_out.html");
+use crate::pages::{SIGNED_OUT_PAGE, page_with, row};
 
 /// 20 rows of the source's own markup, half movies and half TV.
 fn index_page() -> String {
     include_str!("pages/index.html").replace("{{ results_table_id }}", RESULTS_TABLE_ID)
-}
-
-fn page_with(rows: &str) -> String {
-    format!(
-        r#"<a href="?101">Movie/4K</a>
-        <table id="{RESULTS_TABLE_ID}"><thead><tr><th><tbody>{rows}</table>"#
-    )
-}
-
-fn row(details: &str) -> String {
-    format!(
-        r#"<tr><td class="i p72"><a href="?101"></a>
-        <td class="al"><a href="/t/10">The Guest 2014</a><div class="sub">{details}</div>
-        <td><td><a href="/download.php/10/The.Guest.2014.download"></a><td>
-        <td>1.5 GB<td>1,234<td>5,678<td>9</tr>"#
-    )
 }
 
 /// The index page with the sizes of its first rows made unreadable.
@@ -118,7 +102,7 @@ async fn a_page_of_the_index_is_read(app: Application) -> laravel::Result<()> {
 #[laravel::test]
 async fn counts_may_have_thousands_separators(_app: Application) -> laravel::Result<()> {
     // Arrange
-    let _http = fake_source(page_with(&row("7.0 2014 Thriller | 1.0 hours ago by Wren")));
+    let _http = fake_source(page_with(&row(10, "7.0 2014 Thriller | 1.0 hours ago by Wren")));
 
     // Act
     let rows = new_client().index(1).await?;
@@ -144,7 +128,7 @@ async fn the_uploader_and_age_can_be_missing(app: Application) -> laravel::Resul
         "7.0 2014 Thriller",
         "",
     ];
-    let _http = fake_source(page_with(&details.map(row).concat()));
+    let _http = fake_source(page_with(&details.map(|details| row(10, details)).concat()));
 
     // Act
     let rows = new_client().index(1).await?;
@@ -182,7 +166,9 @@ async fn ages_are_read_in_every_unit(app: Application) -> laravel::Result<()> {
         ("2.0 years", 63_072_000),
     ];
     let _http = fake_source(page_with(
-        &ages.map(|(age, _)| row(&format!("2014 | {age} ago by Wren"))).concat(),
+        &ages
+            .map(|(age, _)| row(10, &format!("2014 | {age} ago by Wren")))
+            .concat(),
     ));
 
     // Act

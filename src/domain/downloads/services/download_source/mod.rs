@@ -32,7 +32,7 @@ pub enum DownloadSourceError {
     #[error("The download source has no page {0}, only 1 to {LAST_PAGE}")]
     PageOutOfRange(u32),
 
-    #[error("The download source's login has expired")]
+    #[error("The download source's login has expired, so DOWNLOADS_UID and DOWNLOADS_PASS need new values")]
     LoginExpired,
 
     #[error("The download source's page layout has changed")]
