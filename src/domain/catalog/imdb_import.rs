@@ -11,6 +11,7 @@ use tokio::sync::mpsc;
 use super::services::imdb::titles::{self, TitleCounts, TitleRow, TitleType};
 use super::services::imdb::{ImdbError, ratings};
 use super::{Movie, MovieKind, Title, Titleable, TvShow, TvShowKind, score};
+use crate::domain::sources::batches::send_in_batches;
 use crate::domain::sources::runs::RunCounts;
 
 pub const BASICS: &str = "title.basics.tsv.gz";
@@ -210,20 +211,8 @@ fn read_titles(
     sender: &mpsc::Sender<Vec<Incoming>>,
 ) -> Result<TitleCounts, ImdbError> {
     let mut titles = titles::read(path)?;
-    let mut batch = Vec::with_capacity(BATCH_SIZE);
-
-    for row in titles.by_ref() {
-        batch.push(incoming(row?, ratings));
-        if batch.len() == BATCH_SIZE {
-            let full = std::mem::replace(&mut batch, Vec::with_capacity(BATCH_SIZE));
-            if sender.blocking_send(full).is_err() {
-                return Ok(titles.counts());
-            }
-        }
-    }
-    if !batch.is_empty() {
-        let _ = sender.blocking_send(batch);
-    }
+    let rows = titles.by_ref().map(|row| row.map(|row| incoming(row, ratings)));
+    send_in_batches(rows, BATCH_SIZE, sender)?;
 
     Ok(titles.counts())
 }

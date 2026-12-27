@@ -147,23 +147,12 @@ async fn import_files(
     (ratings, ratings_etag): (&Path, Option<String>),
 ) -> laravel::Result<RunCounts> {
     run.record_files(BTreeMap::from([
-        (BASICS.to_owned(), source_file(basics, basics_etag).await?),
-        (RATINGS.to_owned(), source_file(ratings, ratings_etag).await?),
+        (BASICS.to_owned(), SourceFile::read(basics, basics_etag).await?),
+        (RATINGS.to_owned(), SourceFile::read(ratings, ratings_etag).await?),
     ]))
     .await?;
 
     imdb_import::import(basics, ratings).await
-}
-
-async fn source_file(path: &Path, etag: Option<String>) -> laravel::Result<SourceFile> {
-    let metadata = tokio::fs::metadata(path)
-        .await
-        .map_err(|error| laravel::Error::from(error).context(format!("{} can't be read", path.display())))?;
-
-    Ok(SourceFile {
-        etag,
-        bytes: metadata.len(),
-    })
 }
 
 struct Dataset {

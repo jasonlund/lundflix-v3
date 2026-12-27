@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use laravel::db::Json;
 use laravel::model::{Faker, IntoCreate, create, factory, model, update};
@@ -19,6 +20,20 @@ pub enum RunStatus {
 pub struct SourceFile {
     pub etag: Option<String>,
     pub bytes: u64,
+}
+
+impl SourceFile {
+    /// Describe the file at `path`, which was served with `etag` if it was downloaded.
+    pub async fn read(path: &Path, etag: Option<String>) -> laravel::Result<Self> {
+        let metadata = tokio::fs::metadata(path)
+            .await
+            .map_err(|error| laravel::Error::from(error).context(format!("{} can't be read", path.display())))?;
+
+        Ok(Self {
+            etag,
+            bytes: metadata.len(),
+        })
+    }
 }
 
 #[model]
