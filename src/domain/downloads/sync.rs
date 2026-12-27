@@ -15,11 +15,19 @@ pub enum SyncError {
 /// How many rows are saved in one statement, which can bind 65,535 values.
 const BATCH_SIZE: usize = 1_000;
 
-/// Read at least `min_pages` pages of the index, then on until a page has nothing new, and save every row.
+/// How many pages of the index a sync reads.
+pub struct PageLimits {
+    /// Read this many, even when they have nothing new.
+    pub min: u32,
+    /// Stop after this many, even when the last still has new rows.
+    pub max: u32,
+}
+
+/// Read the index from page 1 until a page has nothing new, within the limits, and save every row.
 ///
-/// Does nothing while the table is empty, because the first run would otherwise read every page. If `last_page`
-/// still has new rows, they're saved but the sync fails.
-pub async fn sync(source: &DownloadSourceClient, min_pages: u32, last_page: u32) -> laravel::Result<()> {
+/// Does nothing while the table is empty, because the first run would otherwise read every page. If the last page
+/// allowed still has new rows, they're saved but the sync fails.
+pub async fn sync(source: &DownloadSourceClient, limits: PageLimits) -> laravel::Result<()> {
     if !Download::query().exists().await? {
         return Ok(());
     }
@@ -27,20 +35,20 @@ pub async fn sync(source: &DownloadSourceClient, min_pages: u32, last_page: u32)
     let mut rows = HashMap::new();
     let mut new_ids = HashSet::new();
     let mut page = 1;
-    let reached_last_page = loop {
+    let last_page_had_new = loop {
         let page_rows = source.index(page).await?;
         let page_new_ids = find_new_ids(&page_rows).await?;
         let has_new = !page_new_ids.is_empty();
         new_ids.extend(page_new_ids);
         for row in page_rows {
-            // A new listing pushes others onto the next page, where they're read again...
+            // A new download pushes others onto the next page, where they're read again...
             rows.entry(row.id).or_insert(row);
         }
 
-        if page >= last_page {
+        if page >= limits.max {
             break has_new;
         }
-        if page >= min_pages && !has_new {
+        if page >= limits.min && !has_new {
             break false;
         }
         page += 1;
@@ -48,12 +56,13 @@ pub async fn sync(source: &DownloadSourceClient, min_pages: u32, last_page: u32)
 
     let (read, new) = (rows.len(), new_ids.len());
     save(rows.into_values()).await?;
-    if new > 0 || min_pages > 1 {
+    // Short runs usually find nothing, but the daily run always logs, to show that it ran...
+    if new > 0 || limits.min > 1 {
         tracing::info!(pages = page, read, new, "Synced downloads");
     }
 
-    if reached_last_page {
-        return Err(SyncError::ReachedLastPage(last_page).into());
+    if last_page_had_new {
+        return Err(SyncError::ReachedLastPage(limits.max).into());
     }
 
     Ok(())
@@ -75,7 +84,7 @@ async fn find_new_ids(rows: &[IndexRow]) -> laravel::Result<HashSet<u32>> {
 /// Save the rows in one transaction. If only the newest were saved, the next run would stop at them and leave a gap.
 async fn save(rows: impl Iterator<Item = IndexRow>) -> laravel::Result<()> {
     let now = laravel::now().timestamp();
-    let mut rows = rows.map(|row| values(row, now));
+    let mut rows = rows.map(|row| row_values(row, now));
 
     db::transaction(async |_| {
         loop {
@@ -85,14 +94,14 @@ async fn save(rows: impl Iterator<Item = IndexRow>) -> laravel::Result<()> {
             }
 
             db::table("downloads")
-                .upsert(batch, ["download_source_id"], updates())
+                .upsert(batch, ["download_source_id"], updates_on_conflict())
                 .await?;
         }
     })
     .await
 }
 
-fn values(row: IndexRow, now: Timestamp) -> Values {
+fn row_values(row: IndexRow, now: Timestamp) -> Values {
     values! {
         download_source_id: row.id,
         _download_source_name: row.name,
@@ -112,8 +121,8 @@ fn values(row: IndexRow, now: Timestamp) -> Values {
 }
 
 /// What an existing row takes from the page: everything but its published time, which gets less exact as the
-/// listing gets older, and a missing uploader.
-fn updates() -> Values {
+/// download gets older, and a missing uploader.
+fn updates_on_conflict() -> Values {
     values! {
         _download_source_name: excluded("_download_source_name"),
         _download_source_filename: excluded("_download_source_filename"),

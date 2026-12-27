@@ -3,9 +3,9 @@ use laravel::container::Inject;
 use laravel::time::{Span, ToSpan};
 
 use super::services::download_source::{DownloadSourceClient, LAST_PAGE};
-use super::sync;
+use super::sync::{self, PageLimits};
 
-/// Bring the downloads table up to date with the download source's newest listings.
+/// Bring the downloads table up to date with the download source's newest downloads.
 #[derive(clap::Parser)]
 #[command(name = "downloads:sync")]
 pub struct SyncDownloads {
@@ -26,6 +26,11 @@ impl SyncDownloads {
     }
 
     async fn handle(self, source: Inject<DownloadSourceClient>) -> laravel::Result<()> {
-        sync::sync(&source, self.pages, LAST_PAGE).await
+        let limits = PageLimits {
+            min: self.pages,
+            max: LAST_PAGE,
+        };
+
+        sync::sync(&source, limits).await
     }
 }
