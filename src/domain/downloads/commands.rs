@@ -41,14 +41,8 @@ pub async fn import_downloads(
 }
 
 async fn import(run: &mut ImportRun, from: &Path) -> laravel::Result<RunCounts> {
-    let metadata = tokio::fs::metadata(from)
-        .await
-        .map_err(|error| laravel::Error::from(error).context(format!("{} can't be read", from.display())))?;
+    let file = SourceFile::read(from, None).await?;
     let name = from.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let file = SourceFile {
-        etag: None,
-        bytes: metadata.len(),
-    };
     run.record_files(BTreeMap::from([(name, file)])).await?;
 
     index_import::import(from).await
