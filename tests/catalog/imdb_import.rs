@@ -23,7 +23,7 @@ const RATINGS_HEADER: &str = "tconst\taverageRating\tnumVotes\n";
 
 /// One title in the fixture files.
 #[derive(Clone)]
-struct Fixture {
+pub struct Fixture {
     tconst: u32,
     title_type: &'static str,
     name: String,
@@ -84,11 +84,11 @@ fn year(year: Option<i16>) -> String {
 }
 
 /// Rated movies numbered from 1, so with 100 of them each title is 1% of the catalog.
-fn movies(count: u32) -> Vec<Fixture> {
+pub fn movies(count: u32) -> Vec<Fixture> {
     (1..=count).map(|tconst| Fixture::new(tconst, "movie")).collect()
 }
 
-fn fixture(titles: &[Fixture]) -> TempDir {
+pub fn fixture(titles: &[Fixture]) -> TempDir {
     fixture_with(titles, "", "")
 }
 
@@ -109,7 +109,7 @@ fn gzip(dir: &TempDir, name: &str, text: &str) {
     encoder.finish().unwrap();
 }
 
-fn import(app: &Application, dir: &TempDir) -> TestCommand {
+pub fn import(app: &Application, dir: &TempDir) -> TestCommand {
     app.command_args([
         OsString::from("imdb:import"),
         OsString::from("--from"),
@@ -118,7 +118,7 @@ fn import(app: &Application, dir: &TempDir) -> TestCommand {
 }
 
 /// IMDb serving the files in `dir`, answering 304 to a request that sends a file's current ETag.
-fn fake_imdb(dir: &TempDir, basics_etag: &'static str, ratings_etag: &'static str) -> HttpFake {
+pub fn fake_imdb(dir: &TempDir, basics_etag: &'static str, ratings_etag: &'static str) -> HttpFake {
     let serve = |name: &str, etag: &'static str| {
         let body = std::fs::read(dir.path().join(name)).unwrap();
 

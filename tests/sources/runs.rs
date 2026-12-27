@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use app::domain::sources::runs::{ImportRun, RunStatus, SourceFile};
+use app::domain::sources::runs::{ImportRun, RunCounts, RunStatus, SourceFile};
 use laravel::model::create;
 use laravel::testing::prelude::*;
 
@@ -35,6 +35,7 @@ async fn a_run_records_its_files_and_counts(_app: Application) -> laravel::Resul
         rows_changed: 1_200u32,
         rows_removed: 3u32,
         rows_malformed: 7u32,
+        rows_failed: 5u32,
         error: "The ratings file was truncated.",
     })
     .await?;
@@ -49,9 +50,10 @@ async fn a_run_records_its_files_and_counts(_app: Application) -> laravel::Resul
             run.rows_kept,
             run.rows_changed,
             run.rows_removed,
-            run.rows_malformed
+            run.rows_malformed,
+            run.rows_failed
         ),
-        (12_000_000, 900_000, 1_200, 3, 7)
+        (12_000_000, 900_000, 1_200, 3, 7, 5)
     );
     assert_eq!(run.error.as_deref(), Some("The ratings file was truncated."));
 
@@ -76,6 +78,40 @@ async fn the_last_succeeded_run_ignores_other_sources_and_statuses(_app: Applica
 
     // Assert
     assert_eq!(run.map(|run| run.id), Some(latest.id));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_failed_run_keeps_the_counts_it_recorded(_app: Application) -> laravel::Result<()> {
+    // Arrange
+    let mut run = ImportRun::start("tmdb").await?;
+
+    // Act
+    run.record_counts(RunCounts {
+        read: 100,
+        kept: 90,
+        changed: 80,
+        removed: 7,
+        malformed: 0,
+        failed: 3,
+    })
+    .await?;
+    run.fail(&laravel::Error::msg("TMDB is down")).await?;
+
+    // Assert
+    let run = ImportRun::find_or_fail(run.id).await?;
+    assert_eq!(run.status, RunStatus::Failed);
+    assert_eq!(
+        (
+            run.rows_read,
+            run.rows_kept,
+            run.rows_changed,
+            run.rows_removed,
+            run.rows_failed
+        ),
+        (100, 90, 80, 7, 3)
+    );
 
     Ok(())
 }

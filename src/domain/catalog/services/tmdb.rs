@@ -1,21 +1,27 @@
 use std::collections::BTreeSet;
 use std::fmt;
+use std::time::{Duration, Instant};
 
 use laravel::config::Section;
 use laravel::container::singleton;
 use laravel::http::StatusCode;
 use laravel::http::client::{self, Backoff};
+use laravel::task;
 use laravel::time::civil::Date;
 use laravel::time::tz::TimeZone;
 use laravel::time::{Timestamp, ToSpan};
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Deserializer};
+use tokio::sync::Mutex;
 
 use super::imdb::tconst;
 use crate::config::services::Tmdb;
 
 const TMDB_URL: &str = "https://api.themoviedb.org/3";
 const MAX_ATTEMPTS: u32 = 3;
+
+/// 25 requests a second, under TMDB's limit of around 40.
+const REQUEST_SPACING: Duration = Duration::from_millis(40);
 
 #[derive(Debug, thiserror::Error)]
 pub enum TmdbError {
@@ -91,6 +97,7 @@ pub struct ReleaseDate {
 
 pub struct TmdbClient {
     token: Option<String>,
+    next_request_at: Mutex<Instant>,
 }
 
 #[singleton]
@@ -103,7 +110,12 @@ impl TmdbClient {
     pub fn new(token: Option<&str>) -> Self {
         Self {
             token: token.map(str::to_owned),
+            next_request_at: Mutex::new(Instant::now()),
         }
+    }
+
+    pub fn has_token(&self) -> bool {
+        self.token.is_some()
     }
 
     /// Fetch a movie's details and release dates, or `None` if TMDB doesn't have the movie.
@@ -182,10 +194,26 @@ impl TmdbClient {
         }
     }
 
+    /// Reserve the next start time and wait for it, so requests start evenly spaced but can overlap.
+    async fn wait_for_turn(&self) {
+        let now = Instant::now();
+        let starts_at = {
+            let mut next_request_at = self.next_request_at.lock().await;
+            let starts_at = now.max(*next_request_at);
+            *next_request_at = starts_at + REQUEST_SPACING;
+
+            starts_at
+        };
+
+        task::sleep(starts_at - now).await;
+    }
+
     /// Failed connections, `429`s and `5xx`s are retried.
     async fn get<T: DeserializeOwned>(&self, path: &str, query: &[(&str, &str)]) -> Result<T, TmdbError> {
         let token = self.token.as_deref().ok_or(TmdbError::MissingToken)?;
         let url = format!("{TMDB_URL}{path}");
+        self.wait_for_turn().await;
+
         let response = client::get(&url)
             .token(token)
             .accept_json()
