@@ -1,18 +1,32 @@
+use std::io::Write;
 use std::time::{Duration, Instant};
 
 use app::domain::downloads::services::download_source::{
-    Category, DownloadSourceClient, DownloadSourceError, IndexRow, LAST_PAGE, LayoutChange, RESULTS_TABLE_ID,
-    SOURCE_URL,
+    Category, DownloadSourceClient, DownloadSourceError, IndexRow, LAST_PAGE, LayoutChange, ListedTitle,
+    RESULTS_TABLE_ID, SOURCE_URL, TitleQuery,
 };
-use laravel::http::client::{self, FakeHandler, HttpFake};
+use flate2::Compression;
+use flate2::write::GzEncoder;
+use laravel::http::client::{self, FakeHandler, FakeResponse, HttpFake};
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 
 use crate::pages::{SIGNED_OUT_PAGE, page_with, row};
 
+const MOVIE_BY_IMDB_ID: &str = include_str!("pages/movie_by_imdb_id.html");
+const MOVIES_BY_IMDB_IDS: &str = include_str!("pages/movies_by_imdb_ids.html");
+const SHOWS_WITHOUT_IMDB_IDS: &str = include_str!("pages/shows_without_imdb_ids.html");
+const NO_MATCHES: &str = include_str!("pages/no_matches.html");
+const MOVIE_WITH_SYMBOLS: &str = include_str!("pages/movie_with_symbols.html");
+const SHOWS_BY_NAME: &str = include_str!("pages/shows_by_name.html");
+
 /// 20 rows of the source's own markup, half movies and half TV.
 fn index_page() -> String {
-    include_str!("pages/index.html").replace("{{ results_table_id }}", RESULTS_TABLE_ID)
+    saved_page(include_str!("pages/index.html"))
+}
+
+fn saved_page(html: &str) -> String {
+    html.replace("{{ results_table_id }}", RESULTS_TABLE_ID)
 }
 
 /// The index page with the sizes of its first rows made unreadable.
@@ -33,6 +47,17 @@ fn fake_source(response: impl Into<FakeHandler>) -> HttpFake {
     client::fake()
         .with(&format!("{SOURCE_URL}/*"), response)
         .prevent_stray_requests()
+}
+
+fn gzip(html: &str) -> Vec<u8> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(html.as_bytes()).unwrap();
+
+    encoder.finish().unwrap()
+}
+
+fn compressed(body: Vec<u8>) -> FakeResponse {
+    client::response().header("content-encoding", "gzip").body(body)
 }
 
 fn new_client() -> DownloadSourceClient {
@@ -462,4 +487,343 @@ async fn requests_are_spaced_out(_app: Application) -> laravel::Result<()> {
     assert!(started.elapsed() >= Duration::from_millis(1_200));
 
     Ok(())
+}
+
+#[laravel::test]
+async fn a_movie_is_found_by_its_imdb_id(_app: Application) -> laravel::Result<()> {
+    // Arrange
+    let http = fake_source(saved_page(MOVIE_BY_IMDB_ID));
+
+    // Act
+    let movies = new_client().find_movies(TitleQuery::ImdbIds(&[86_250])).await?;
+
+    // Assert
+    assert_eq!(
+        movies,
+        [ListedTitle {
+            title: "Scarface".to_owned(),
+            year: Some(1983),
+            imdb_id: Some(86_250),
+        }]
+    );
+    http.assert_sent_count(1);
+    http.assert_sent(|request| {
+        request.url() == format!("{SOURCE_URL}/movies?q=tt0086250")
+            && request.has_header("cookie", "uid=testing-uid; pass=testing-pass")
+    });
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn shows_are_found_by_name_in_the_order_of_the_page(_app: Application) -> laravel::Result<()> {
+    // Arrange
+    let http = fake_source(saved_page(SHOWS_BY_NAME));
+
+    // Act
+    let shows = new_client().find_shows(TitleQuery::Name("The Pitt")).await?;
+
+    // Assert
+    let found: Vec<_> = shows
+        .iter()
+        .map(|show| (show.title.as_str(), show.year, show.imdb_id))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("The Pitt", Some(2025), Some(31_938_062)),
+            (
+                "Flesh and Blood: The Hammer Heritage of Horror",
+                Some(1994),
+                Some(199_528)
+            ),
+            ("Hitting the Apex", Some(2015), Some(4_973_112)),
+            (
+                "THE FURTHER MIS-ADVENTURES OF CLIFF BOOTH",
+                Some(2026),
+                Some(36_408_401)
+            ),
+            ("Ex-S: The Wicker Man", Some(1998), Some(1_310_436)),
+            ("Voyage of Time: The IMAX Experience", Some(2016), Some(6_024_606)),
+        ]
+    );
+    http.assert_sent(|request| request.url() == format!("{SOURCE_URL}/tv?q=The+Pitt"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn several_imdb_ids_are_found_in_one_search(_app: Application) -> laravel::Result<()> {
+    // Arrange
+    let http = fake_source(saved_page(MOVIES_BY_IMDB_IDS));
+
+    // Act
+    let movies = new_client()
+        .find_movies(TitleQuery::ImdbIds(&[86_250, 234_215]))
+        .await?;
+
+    // Assert
+    let ids: Vec<_> = movies.iter().map(|movie| movie.imdb_id).collect();
+    assert_eq!(ids, [Some(234_215), Some(86_250)]);
+    http.assert_sent_count(1);
+    http.assert_sent(|request| request.url() == format!("{SOURCE_URL}/movies?q=tt0086250%7Ctt0234215"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_listed_title_may_have_no_imdb_id(_app: Application) -> laravel::Result<()> {
+    // Arrange
+    let _http = fake_source(saved_page(SHOWS_WITHOUT_IMDB_IDS));
+
+    // Act
+    let shows = new_client()
+        .find_shows(TitleQuery::Name("The Great British Bake Off"))
+        .await?;
+
+    // Assert
+    let ids: Vec<_> = shows.iter().map(|show| show.imdb_id).collect();
+    assert_eq!(ids, [None, None, Some(4_057_258), Some(1_877_368)]);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn no_matches_is_an_empty_list(_app: Application) -> laravel::Result<()> {
+    // Arrange
+    let _http = fake_source(NO_MATCHES);
+
+    // Act
+    let movies = new_client().find_movies(TitleQuery::Name("zzqqxxyy")).await?;
+
+    // Assert
+    assert_eq!(movies, []);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_missing_results_section_is_a_layout_change(_app: Application) {
+    // Arrange
+    let _http = fake_source(NO_MATCHES.replace("mGrid", "something-else"));
+
+    // Act
+    let result = new_client().find_movies(TitleQuery::Name("zzqqxxyy")).await;
+
+    // Assert
+    assert!(matches!(
+        result,
+        Err(DownloadSourceError::LayoutChanged(LayoutChange::MissingListedTitles))
+    ));
+}
+
+#[laravel::test]
+async fn names_with_symbols_are_encoded_and_titles_decoded(_app: Application) -> laravel::Result<()> {
+    // Arrange
+    let http = fake_source(saved_page(MOVIE_WITH_SYMBOLS));
+    let name = "Fast & Furious Presents: Hobbs & Shaw";
+
+    // Act
+    let movies = new_client().find_movies(TitleQuery::Name(name)).await?;
+
+    // Assert
+    assert_eq!(movies.len(), 1);
+    assert_eq!(movies[0].title, name);
+    http.assert_sent(|request| {
+        request.url() == format!("{SOURCE_URL}/movies?q=Fast+%26+Furious+Presents%3A+Hobbs+%26+Shaw")
+    });
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_listed_title_may_have_no_year(_app: Application) -> laravel::Result<()> {
+    // Arrange
+    let _http = fake_source(MOVIE_BY_IMDB_ID.replace(" (1983)", ""));
+
+    // Act
+    let movies = new_client().find_movies(TitleQuery::ImdbIds(&[86_250])).await?;
+
+    // Assert
+    assert_eq!(movies.len(), 1);
+    assert_eq!((movies[0].title.as_str(), movies[0].year), ("Scarface", None));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_result_with_an_unexpected_title_year_or_link_is_unreadable(_app: Application) {
+    for (expected, unexpected) in [
+        (">Scarface</a>", "></a>"),
+        ("(1983)", "1983"),
+        ("(1983)", "(83)"),
+        ("(1983)", "(1983-1985)"),
+        (
+            "https://www.imdb.com/title/tt0086250/",
+            "https://example.com/tt0086250/",
+        ),
+        (
+            "https://www.imdb.com/title/tt0086250/",
+            "https://www.imdb.com/title/86250/",
+        ),
+    ] {
+        // Arrange
+        let _http = fake_source(MOVIE_BY_IMDB_ID.replace(expected, unexpected));
+
+        // Act
+        let result = new_client().find_movies(TitleQuery::ImdbIds(&[86_250])).await;
+
+        // Assert
+        assert!(
+            matches!(
+                result,
+                Err(DownloadSourceError::LayoutChanged(LayoutChange::UnreadableRows {
+                    unreadable: 1,
+                    total: 1
+                }))
+            ),
+            "{unexpected}: {result:?}"
+        );
+    }
+}
+
+#[laravel::test]
+async fn a_pipe_in_a_name_is_searched_as_a_space(_app: Application) -> laravel::Result<()> {
+    // Arrange
+    let http = fake_source(NO_MATCHES);
+
+    // Act
+    new_client().find_movies(TitleQuery::Name(" Face|Off ")).await?;
+
+    // Assert
+    http.assert_sent(|request| request.url() == format!("{SOURCE_URL}/movies?q=Face+Off"));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn nothing_is_sent_for_a_blank_query(_app: Application) -> laravel::Result<()> {
+    for query in [
+        TitleQuery::Name(""),
+        TitleQuery::Name(" "),
+        TitleQuery::Name("|"),
+        TitleQuery::ImdbIds(&[]),
+    ] {
+        // Arrange
+        let http = fake_source(saved_page(MOVIE_BY_IMDB_ID));
+
+        // Act
+        let movies = new_client().find_movies(query).await?;
+
+        // Assert
+        assert_eq!(movies, []);
+        http.assert_nothing_sent();
+    }
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn as_many_imdb_ids_as_the_source_returns_are_sent(_app: Application) -> laravel::Result<()> {
+    // Arrange
+    let http = fake_source(NO_MATCHES);
+
+    // Act
+    new_client().find_movies(TitleQuery::ImdbIds(&[86_250; 48])).await?;
+
+    // Assert
+    http.assert_sent_count(1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn nothing_is_sent_for_more_imdb_ids_than_the_source_returns(_app: Application) {
+    // Arrange
+    let http = fake_source(NO_MATCHES);
+
+    // Act
+    let result = new_client().find_movies(TitleQuery::ImdbIds(&[86_250; 49])).await;
+
+    // Assert
+    assert!(matches!(result, Err(DownloadSourceError::TooManyImdbIds(49))));
+    http.assert_nothing_sent();
+}
+
+#[laravel::test]
+async fn a_lookup_needs_a_login_that_works(_app: Application) {
+    // Arrange
+    let _http = fake_source(SIGNED_OUT_PAGE);
+
+    // Act
+    let result = new_client().find_shows(TitleQuery::Name("The Pitt")).await;
+
+    // Assert
+    assert!(matches!(result, Err(DownloadSourceError::LoginExpired)));
+}
+
+#[laravel::test]
+async fn a_lookup_is_spaced_out_from_an_index_request(_app: Application) -> laravel::Result<()> {
+    // Arrange
+    let _http = client::fake()
+        .with(&format!("{SOURCE_URL}/t?*"), index_page())
+        .with(&format!("{SOURCE_URL}/movies?*"), NO_MATCHES)
+        .prevent_stray_requests();
+    let source = new_client();
+    let started = Instant::now();
+
+    // Act
+    source.index(1).await?;
+    source.find_movies(TitleQuery::Name("Scarface")).await?;
+
+    // Assert
+    assert!(started.elapsed() >= Duration::from_millis(1_200));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn compressed_pages_are_read(_app: Application) -> laravel::Result<()> {
+    // Arrange
+    let _http = client::fake()
+        .with(&format!("{SOURCE_URL}/t?*"), compressed(gzip(&index_page())))
+        .with(&format!("{SOURCE_URL}/movies?*"), compressed(gzip(MOVIE_BY_IMDB_ID)))
+        .prevent_stray_requests();
+    let source = new_client();
+
+    // Act
+    let rows = source.index(1).await?;
+    let movies = source.find_movies(TitleQuery::ImdbIds(&[86_250])).await?;
+
+    // Assert
+    assert_eq!(rows.len(), 20);
+    assert_eq!(movies.len(), 1);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_compressed_sign_in_page_means_the_login_expired(_app: Application) {
+    // Arrange
+    let _http = fake_source(compressed(gzip(SIGNED_OUT_PAGE)));
+
+    // Act
+    let result = new_client().index(1).await;
+
+    // Assert
+    assert!(matches!(result, Err(DownloadSourceError::LoginExpired)));
+}
+
+#[laravel::test]
+async fn a_compressed_page_that_is_cut_short_is_an_error(_app: Application) {
+    // Arrange
+    let mut body = gzip(&index_page());
+    body.truncate(body.len() / 2);
+    let _http = fake_source(compressed(body));
+
+    // Act
+    let result = new_client().index(1).await;
+
+    // Assert
+    assert!(matches!(result, Err(DownloadSourceError::UnreadablePage(_))));
 }
