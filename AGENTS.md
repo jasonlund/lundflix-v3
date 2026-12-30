@@ -40,13 +40,7 @@ These override the conventions above and the examples in `.agents/skills/`.
 
 - Domain everything we can. Models, factories, services, commands, jobs, events and listeners live in `src/domain/<domain>/`, with a domain's console commands in `src/domain/<domain>/commands.rs`. `src/app.rs`, `src/routes/`, `src/http/middleware/` and the schedule in `src/console/mod.rs` hold only app-wide wiring.
 - Store data from an external API as the API gives it, in columns prefixed with `_<source>_` and named after the API's own field in snake_case, such as `_imdb_primary_title` for IMDb's `primaryTitle`. Parse values into the column's type, but don't curate them there. Columns the app derives or owns, such as `kind` and `score`, and the external ID it matches on, such as `imdb_id`, stay unprefixed. Model fields keep the column's name.
-- Describe the download source only with these words, in code, comments, logs, tests, branch names and pull requests. Its address and the ID of its results table each appear once, as `SOURCE_URL` and `RESULTS_TABLE_ID` in `src/domain/downloads/services/download_source/mod.rs`.
-  - **download source**: the site lundflix reads downloads from.
-  - **download**: one item the download source lists, and the file it offers for it.
-  - **availability**: how many others can send the download now.
-  - **demand**: how many others are fetching the download now.
-  - **completed**: how many times the download has been fetched in full.
-  - **free**: fetching the download doesn't count against our account.
+- Describe the download source only with these words, in code, comments, logs, tests, branch names and pull requests: download source, download, availability, demand, completed and free. `GLOSSARY.md` defines them, so read it first. Its address and the ID of its results table each appear once, as `SOURCE_URL` and `RESULTS_TABLE_ID` in `src/domain/downloads/services/download_source/mod.rs`.
 - Mark every test's sections with bare `// Arrange`, `// Act`, and `// Assert` comments, once each and in that order. Omit them only when the whole test is a single request chained into its assertions, as in `tests/api.rs`.
 - Group a domain's tests in `tests/<domain>/`, matching `src/domain/<domain>/`, with one file per thing under test, such as `tests/providers/plex.rs` for `PlexClient`. Declare each file as a module in that folder's `main.rs`, or its tests silently don't run. Tests outside a domain stay directly under `tests/`.
 - Keep fakes that several domains' tests need in `tests/support/`, such as `tests/support/plex.rs`. Each `tests/<domain>/` folder is its own crate, so its `main.rs` includes the file with `#[path = "../support/plex.rs"]`.
