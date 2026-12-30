@@ -48,7 +48,7 @@ pub(super) fn field(record: &ByteRecord, index: usize) -> Result<Option<&str>, M
 }
 
 /// The number of an IMDb ID, such as `2980592` for `tt2980592`.
-pub(in crate::domain::catalog::services) fn tconst(id: &str) -> Option<u32> {
+pub(in crate::domain) fn tconst(id: &str) -> Option<u32> {
     let digits = id.strip_prefix("tt")?;
     if digits.is_empty() || digits.len() > MAX_TCONST_DIGITS || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;

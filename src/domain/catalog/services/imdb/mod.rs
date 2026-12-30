@@ -8,7 +8,7 @@ use laravel::stream::TryStreamExt;
 use tempfile::TempPath;
 use tokio::io::AsyncWriteExt;
 
-pub(super) use tsv::tconst;
+pub(in crate::domain) use tsv::tconst;
 
 pub const DATASETS_URL: &str = "https://datasets.imdbws.com";
 

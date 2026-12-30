@@ -47,6 +47,7 @@ These override the conventions above and the examples in `.agents/skills/`.
   - **demand**: how many others are fetching the download now.
   - **completed**: how many times the download has been fetched in full.
   - **free**: fetching the download doesn't count against our account.
+  - **listed title**: a movie or TV show the download source has an entry for, which downloads are listed under.
 - Mark every test's sections with bare `// Arrange`, `// Act`, and `// Assert` comments, once each and in that order. Omit them only when the whole test is a single request chained into its assertions, as in `tests/api.rs`.
 - Group a domain's tests in `tests/<domain>/`, matching `src/domain/<domain>/`, with one file per thing under test, such as `tests/providers/plex.rs` for `PlexClient`. Declare each file as a module in that folder's `main.rs`, or its tests silently don't run. Tests outside a domain stay directly under `tests/`.
 - Keep fakes that several domains' tests need in `tests/support/`, such as `tests/support/plex.rs`. Each `tests/<domain>/` folder is its own crate, so its `main.rs` includes the file with `#[path = "../support/plex.rs"]`.

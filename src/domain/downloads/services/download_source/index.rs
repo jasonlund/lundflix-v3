@@ -2,23 +2,10 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use laravel::time::Timestamp;
-use scraper::{ElementRef, Html, Selector};
+use scraper::{ElementRef, Html};
 
-use super::RESULTS_TABLE_ID;
-
-const MAX_UNREADABLE_PERCENT: usize = 10;
-
-#[derive(Debug, thiserror::Error)]
-pub enum LayoutChange {
-    #[error("The results table is missing")]
-    MissingTable,
-
-    #[error("The results table has no rows")]
-    NoRows,
-
-    #[error("{unreadable} of {total} rows can't be read")]
-    UnreadableRows { unreadable: usize, total: usize },
-}
+use super::markup::{find, readable, selector, text};
+use super::{LayoutChange, RESULTS_TABLE_ID};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexRow {
@@ -66,21 +53,11 @@ pub(super) fn read_rows(html: &str, now: Timestamp) -> Result<Vec<IndexRow>, Lay
         .map(|row| read_row(row, &subcategories, now))
         .collect();
 
-    let total = results.len();
-    if total == 0 {
+    if results.is_empty() {
         return Err(LayoutChange::NoRows);
     }
 
-    let rows: Vec<_> = results.into_iter().flatten().collect();
-    let unreadable = total - rows.len();
-    if unreadable * 100 > total * MAX_UNREADABLE_PERCENT {
-        return Err(LayoutChange::UnreadableRows { unreadable, total });
-    }
-    if unreadable > 0 {
-        tracing::warn!(unreadable, total, "Skipped download source rows that can't be read");
-    }
-
-    Ok(rows)
+    readable(results)
 }
 
 /// Read the category list above the results table, which gives the name for each number.
@@ -191,16 +168,4 @@ fn read_age(age: &[&str], now: Timestamp) -> Option<Timestamp> {
     let age = Duration::try_from_secs_f64((amount * unit).round()).ok()?;
 
     now.checked_sub(age).ok()
-}
-
-fn find<'a>(element: ElementRef<'a>, css: &str) -> Option<ElementRef<'a>> {
-    element.select(&selector(css)).next()
-}
-
-fn text(element: ElementRef) -> String {
-    element.text().collect::<String>().trim().to_owned()
-}
-
-fn selector(css: &str) -> Selector {
-    Selector::parse(css).expect("the selector should be valid")
 }
