@@ -10,10 +10,10 @@ use tempfile::TempPath;
 use super::imdb_import::{self, BASICS, ImportError, RATINGS};
 use super::services::imdb::{DATASETS_URL, Download, ImdbError, download};
 use super::services::tmdb::TmdbClient;
-use super::tmdb_import;
+use super::{tmdb_changes, tmdb_import};
 use crate::domain::sources::runs::{ImportRun, RunCounts, SourceFile};
 
-/// Import IMDb's title datasets into the catalog, then fetch the movies that are due from TMDB.
+/// Import IMDb's title datasets into the catalog, then fetch the movies that are due or have changed from TMDB.
 #[derive(clap::Parser)]
 #[command(name = "imdb:import")]
 pub struct ImportImdb {
@@ -86,24 +86,51 @@ async fn import_imdb(
     }
 }
 
+/// Fetch the movies that are due, then the ones that changed unless the first step was stopped.
 async fn import_tmdb(tmdb: &TmdbClient, shutdown: &Shutdown, console: &mut Console) -> laravel::Result<()> {
-    let mut run = ImportRun::start("tmdb").await?;
+    let due = run_step("tmdb", shutdown, async |run| tmdb_import::import(run, tmdb).await).await?;
+    let Some(counts) = due else {
+        return Ok(());
+    };
+    console.success(format!(
+        "Fetched {} of {} movies from TMDB: {} changed, {} removed, {} failed.",
+        counts.kept, counts.read, counts.changed, counts.removed, counts.failed
+    ));
+
+    let changed = run_step("tmdb_changes", shutdown, async |run| {
+        tmdb_changes::import(run, tmdb).await
+    })
+    .await?;
+    let Some(counts) = changed else {
+        return Ok(());
+    };
+    console.success(format!(
+        "Read {} changed movies from TMDB and saved {} of ours: {} changed, {} removed, {} failed.",
+        counts.read, counts.kept, counts.changed, counts.removed, counts.failed
+    ));
+
+    Ok(())
+}
+
+/// Run a TMDB step and record how it ended, returning its counts, or `None` if it was interrupted.
+async fn run_step(
+    source: &str,
+    shutdown: &Shutdown,
+    step: impl AsyncFnOnce(&mut ImportRun) -> laravel::Result<RunCounts>,
+) -> laravel::Result<Option<RunCounts>> {
+    let mut run = ImportRun::start(source).await?;
 
     let result = task::select! {
         biased;
         _ = shutdown.wait() => None,
-        result = tmdb_import::import(&mut run, tmdb) => Some(result),
+        result = step(&mut run) => Some(result),
     };
 
     match result {
         Some(Ok(counts)) => {
             run.finish(counts).await?;
-            console.success(format!(
-                "Fetched {} of {} movies from TMDB: {} changed, {} removed, {} failed.",
-                counts.kept, counts.read, counts.changed, counts.removed, counts.failed
-            ));
 
-            Ok(())
+            Ok(Some(counts))
         }
         Some(Err(error)) => {
             run.fail(&error).await?;
@@ -112,9 +139,12 @@ async fn import_tmdb(tmdb: &TmdbClient, shutdown: &Shutdown, console: &mut Conso
         }
         None => {
             run.fail(&ImportError::Interrupted.into()).await?;
-            tracing::info!("The TMDB import was interrupted, and the next run continues from there");
+            tracing::info!(
+                source,
+                "The TMDB import was interrupted, and the next run fetches the rest"
+            );
 
-            Ok(())
+            Ok(None)
         }
     }
 }

@@ -82,6 +82,15 @@ impl ImportRun {
         .await
     }
 
+    /// The oldest run, whatever its status.
+    pub async fn first(source: &str) -> laravel::Result<Option<Self>> {
+        Self::query()
+            .filter(Self::source.eq(source))
+            .oldest(Self::id)
+            .first()
+            .await
+    }
+
     pub async fn last_succeeded(source: &str) -> laravel::Result<Option<Self>> {
         Self::query()
             .filter(Self::source.eq(source))

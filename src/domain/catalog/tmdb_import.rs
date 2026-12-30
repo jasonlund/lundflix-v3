@@ -13,8 +13,8 @@ use crate::domain::sources::runs::{ImportRun, RunCounts};
 /// TMDB's terms don't allow keeping its data for over 6 months, and this leaves a month for failed rechecks.
 const RECHECK_AFTER_DAYS: i64 = 150;
 
-const BATCH_SIZE: u32 = 100;
-const CONCURRENT_MOVIES: usize = 8;
+pub(super) const BATCH_SIZE: u32 = 100;
+pub(super) const CONCURRENT_MOVIES: usize = 8;
 
 const MAX_FAILURES_IN_A_ROW: u32 = 10;
 
@@ -24,15 +24,46 @@ pub struct TooManyFailures(#[source] TmdbError);
 
 /// A movie to ask TMDB about. A first load reads hundreds of thousands of these at once, so they stay small.
 #[derive(Clone, Copy, db::FromRow)]
-struct DueMovie {
-    id: u64,
-    imdb_id: u32,
-    tmdb_id: Option<u32>,
+pub(super) struct CatalogMovie {
+    pub(super) id: u64,
+    pub(super) imdb_id: u32,
+    pub(super) tmdb_id: Option<u32>,
 }
 
-impl DueMovie {
-    fn matches(self, details: &MovieDetails) -> bool {
-        details.imdb_id.is_none_or(|imdb_id| imdb_id == self.imdb_id)
+/// Counts failed requests, and says when there are enough of them to stop asking TMDB.
+#[derive(Default)]
+pub(super) struct Failures {
+    in_a_row: u32,
+}
+
+impl Failures {
+    /// Return the answer, or `None` if it failed but the run can go on.
+    pub(super) fn check<T>(
+        &mut self,
+        counts: &mut RunCounts,
+        id: MovieId,
+        answer: Result<T, TmdbError>,
+    ) -> laravel::Result<Option<T>> {
+        let error = match answer {
+            Ok(answer) => {
+                self.in_a_row = 0;
+                return Ok(Some(answer));
+            }
+            Err(error) => error,
+        };
+
+        self.in_a_row += 1;
+        counts.failed += 1;
+        tracing::warn!(movie = %id, error = &error as &dyn Error, "A movie couldn't be fetched from TMDB");
+
+        if matches!(error, TmdbError::AuthenticationFailed) {
+            return Err(error.into());
+        }
+        if self.in_a_row == MAX_FAILURES_IN_A_ROW {
+            return Err(TooManyFailures(error).into());
+        }
+
+        Ok(None)
     }
 }
 
@@ -44,34 +75,18 @@ pub async fn import(run: &mut ImportRun, tmdb: &TmdbClient) -> laravel::Result<R
         .map(|due| async move { (due, fetch(tmdb, due).await) })
         .buffered(CONCURRENT_MOVIES);
     let mut counts = RunCounts::default();
+    let mut failures = Failures::default();
     let mut batch = Vec::new();
-    let mut failures_in_a_row = 0;
 
     while let Some((due, answer)) = answers.next().await {
         counts.read += 1;
 
-        match answer {
-            Ok(details) => {
-                failures_in_a_row = 0;
-                batch.push((due, details));
-            }
+        match failures.check(&mut counts, MovieId::Imdb(due.imdb_id), answer) {
+            Ok(Some(details)) => batch.push((due, details)),
+            Ok(None) => {}
             Err(error) => {
-                failures_in_a_row += 1;
-                counts.failed += 1;
-                tracing::warn!(
-                    movie = %MovieId::Imdb(due.imdb_id),
-                    error = &error as &dyn Error,
-                    "A movie couldn't be fetched from TMDB"
-                );
-
-                if matches!(error, TmdbError::AuthenticationFailed) {
-                    save_batch(run, counts, batch).await?;
-                    return Err(error.into());
-                }
-                if failures_in_a_row == MAX_FAILURES_IN_A_ROW {
-                    save_batch(run, counts, batch).await?;
-                    return Err(TooManyFailures(error).into());
-                }
+                save_batch(run, counts, batch).await?;
+                return Err(error);
             }
         }
 
@@ -83,17 +98,11 @@ pub async fn import(run: &mut ImportRun, tmdb: &TmdbClient) -> laravel::Result<R
     save_batch(run, counts, batch).await
 }
 
-async fn due_movies() -> laravel::Result<Vec<DueMovie>> {
-    db::table("movies")
-        .join(
-            "titles",
-            col("titles.titleable_id").eq(col("movies.id"))
-                & col("titles.titleable_type").eq(MorphType::<Titleable>::of::<Movie>()),
-        )
-        .select(["movies.id", "titles.imdb_id", "movies.tmdb_id"])
-        .filter(col("titles.imdb_id").is_not_null())
+async fn due_movies() -> laravel::Result<Vec<CatalogMovie>> {
+    catalog_movies()
         .filter(
-            col("movies.tmdb_checked_at").is_null() & col("titles._imdb_num_votes").ge(1)
+            col("movies.tmdb_checked_at").is_null()
+                & (col("titles._imdb_num_votes").ge(1) | col("movies.tmdb_id").is_not_null())
                 | col("movies.tmdb_checked_at").lt(laravel::now() - RECHECK_AFTER_DAYS.days()),
         )
         .order_by(db::raw!("coalesce(titles._imdb_num_votes, 0)").desc())
@@ -102,40 +111,48 @@ async fn due_movies() -> laravel::Result<Vec<DueMovie>> {
         .await
 }
 
-/// Ask by TMDB ID when there is one, and by IMDb ID if TMDB dropped it or linked it to another movie.
-///
-/// An answer to the IMDb ID that names another one counts as not found. Otherwise two movies could keep taking the
-/// same TMDB ID from each other.
-async fn fetch(tmdb: &TmdbClient, due: DueMovie) -> Result<Option<MovieDetails>, TmdbError> {
+/// Every movie with an IMDb ID, to read as [`CatalogMovie`]s.
+pub(super) fn catalog_movies() -> Builder {
+    db::table("movies")
+        .join(
+            "titles",
+            col("titles.titleable_id").eq(col("movies.id"))
+                & col("titles.titleable_type").eq(MorphType::<Titleable>::of::<Movie>()),
+        )
+        .select(["movies.id", "titles.imdb_id", "movies.tmdb_id"])
+        .filter(col("titles.imdb_id").is_not_null())
+}
+
+/// Ask by TMDB ID when there is one, and by IMDb ID if TMDB dropped it or no longer links it to this movie.
+async fn fetch(tmdb: &TmdbClient, due: CatalogMovie) -> Result<Option<MovieDetails>, TmdbError> {
     if let Some(tmdb_id) = due.tmdb_id
         && let Some(details) = tmdb.movie(MovieId::Tmdb(tmdb_id)).await?
-        && due.matches(&details)
+        && details.imdb_id == Some(due.imdb_id)
     {
         return Ok(Some(details));
     }
 
-    let details = tmdb.movie(MovieId::Imdb(due.imdb_id)).await?;
+    find_by_imdb_id(tmdb, due).await
+}
 
-    Ok(details.filter(|details| due.matches(details)))
+/// Look the movie up by its IMDb ID, which TMDB decides when several of its movies name the same one.
+///
+/// An answer that names another IMDb ID counts as not found. Otherwise two movies could keep taking the same TMDB ID
+/// from each other.
+pub(super) async fn find_by_imdb_id(tmdb: &TmdbClient, movie: CatalogMovie) -> Result<Option<MovieDetails>, TmdbError> {
+    let details = tmdb.movie(MovieId::Imdb(movie.imdb_id)).await?;
+
+    Ok(details.filter(|details| details.imdb_id.is_none_or(|imdb_id| imdb_id == movie.imdb_id)))
 }
 
 /// Save the answers and the run's counts together, returning the counts with the batch's added.
 async fn save_batch(
     run: &mut ImportRun,
-    mut counts: RunCounts,
-    batch: Vec<(DueMovie, Option<MovieDetails>)>,
+    counts: RunCounts,
+    batch: Vec<(CatalogMovie, Option<MovieDetails>)>,
 ) -> laravel::Result<RunCounts> {
     db::transaction(async |_| {
-        for (due, details) in batch {
-            if let Some(details) = details {
-                counts.kept += 1;
-                counts.changed += u32::from(save(due, details).await?);
-            } else {
-                let movie = Movie::query().filter(Movie::id.eq(due.id));
-                clear(movie, Some(laravel::now().timestamp())).await?;
-                counts.removed += u32::from(due.tmdb_id.is_some());
-            }
-        }
+        let counts = save_answers(counts, batch).await?;
         run.record_counts(counts).await?;
 
         Ok(counts)
@@ -143,8 +160,27 @@ async fn save_batch(
     .await
 }
 
+/// Save what TMDB has for each movie, or clear the ones it doesn't have, and add them to the counts.
+pub(super) async fn save_answers(
+    mut counts: RunCounts,
+    answers: Vec<(CatalogMovie, Option<MovieDetails>)>,
+) -> laravel::Result<RunCounts> {
+    for (movie, details) in answers {
+        if let Some(details) = details {
+            counts.kept += 1;
+            counts.changed += u32::from(save(movie, details).await?);
+        } else {
+            let cleared = Movie::query().filter(Movie::id.eq(movie.id));
+            clear(cleared, Some(laravel::now().timestamp())).await?;
+            counts.removed += u32::from(movie.tmdb_id.is_some());
+        }
+    }
+
+    Ok(counts)
+}
+
 /// Save what TMDB has for the movie, returning whether any of it differs from what was stored.
-async fn save(due: DueMovie, details: MovieDetails) -> laravel::Result<bool> {
+async fn save(due: CatalogMovie, details: MovieDetails) -> laravel::Result<bool> {
     // TMDB IDs are unique, so a movie that holds this one from an older answer gives it up...
     let holder = Movie::query()
         .filter(Movie::tmdb_id.eq(details.id))

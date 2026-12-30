@@ -5,6 +5,7 @@ mod imdb_import;
 mod movie;
 mod title;
 mod tmdb;
+mod tmdb_changes;
 mod tmdb_import;
 mod tv_season;
 mod tv_show;
