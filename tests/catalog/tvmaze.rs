@@ -10,7 +10,7 @@ use laravel::testing::prelude::*;
 use laravel::time::civil::{date, time};
 use serde_json::Value;
 
-fn show() -> Value {
+pub fn show() -> Value {
     json!({
         "id": 1,
         "url": "https://www.tvmaze.com/shows/1/under-the-dome",
@@ -38,11 +38,11 @@ fn show() -> Value {
     })
 }
 
-fn season() -> Value {
+pub fn season() -> Value {
     json!({ "id": 2, "number": 1, "network": cbs(), "webChannel": null })
 }
 
-fn episode() -> Value {
+pub fn episode() -> Value {
     json!({
         "id": 185054,
         "url": "https://www.tvmaze.com/episodes/185054/under-the-dome-1x01-pilot",
@@ -59,7 +59,7 @@ fn episode() -> Value {
     })
 }
 
-fn special() -> Value {
+pub fn special() -> Value {
     let mut special = episode();
     special["id"] = json!(27);
     special["name"] = json!("Inside Chester's Mill");
@@ -462,6 +462,58 @@ async fn requests_are_spaced_out_across_the_whole_app(app: Application) -> larav
 
     // Assert
     assert!(started_at.elapsed() >= Duration::from_millis(550));
+
+    Ok(())
+}
+
+#[laravel::test]
+fn an_imdb_id_is_none_when_its_missing_or_malformed() {
+    // Arrange
+    let imdb = [Some("tt1553656"), None, Some(""), Some("1553656"), Some("tt15x3656")];
+
+    // Act
+    let ids = imdb.map(|imdb| {
+        let externals = Externals {
+            thetvdb: None,
+            imdb: imdb.map(str::to_owned),
+        };
+
+        externals.imdb_id()
+    });
+
+    // Assert
+    assert_eq!(ids, [Some(1553656), None, None, None, None]);
+}
+
+#[laravel::test]
+async fn episodes_of_every_type_are_returned_but_only_some_are_kept(app: Application) -> laravel::Result<()> {
+    // Arrange
+    let types = [
+        ("regular", true),
+        ("significant_special", true),
+        ("insignificant_special", false),
+        ("hologram", false),
+    ];
+    let mut body = show();
+    body["_embedded"]["episodeswithspecials"] = json!(types.map(|(episode_type, _)| {
+        let mut episode = episode();
+        episode["type"] = json!(episode_type);
+
+        episode
+    }));
+    let _http = client::fake().with("api.tvmaze.com/*", body).prevent_stray_requests();
+    let tvmaze = app.resolve::<TvmazeClient>().await;
+
+    // Act
+    let details = tvmaze.show(1).await?.unwrap();
+
+    // Assert
+    let kept: Vec<_> = details
+        .episodes
+        .iter()
+        .map(|episode| (episode.episode_type.as_str(), episode.is_kept()))
+        .collect();
+    assert_eq!(kept, types);
 
     Ok(())
 }

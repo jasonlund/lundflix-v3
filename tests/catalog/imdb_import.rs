@@ -15,6 +15,7 @@ use laravel::numeric::Decimal;
 use laravel::testing::TestCommand;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
+use laravel::time::civil::date;
 use tempfile::TempDir;
 
 const BASICS_HEADER: &str =
@@ -187,14 +188,29 @@ async fn titles() -> laravel::Result<HashMap<u32, Title>> {
         .collect())
 }
 
+/// A show that TVmaze's part of the score ignores.
 async fn create_show(imdb_id: u32) -> laravel::Result<TvShow> {
     TvShow::factory()
+        .state(|show, _| show._tvmaze_weight(0u32))
         .has(
             TvShow::title,
             Title::factory().state(move |title, _| title.imdb_id(imdb_id)),
         )
         .create()
         .await
+}
+
+/// A show with a TVmaze weight of 95 that ended in 2025, which is worth 9.5 + 2.0 in 2026.
+async fn create_popular_show(imdb_id: u32) -> laravel::Result<TvShow> {
+    let mut show = create_show(imdb_id).await?;
+    update!(show {
+        _tvmaze_weight: 95u32,
+        _tvmaze_premiered: date(2020, 1, 1),
+        _tvmaze_ended: date(2025, 1, 1),
+    })
+    .await?;
+
+    Ok(show)
 }
 
 fn show_kind(title: &Title) -> Option<TvShowKind> {
@@ -451,6 +467,43 @@ async fn a_matching_show_gets_its_imdb_values_once(app: Application) -> laravel:
     assert_eq!(show_kind(&titles[&2]), Some(TvShowKind::TvMiniSeries));
     assert_eq!((first_run.rows_kept, first_run.rows_changed), (2, 2));
     assert_eq!((second_run.rows_kept, second_run.rows_changed), (2, 0));
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_show_scored_from_its_weight_keeps_that_score(app: Application) -> laravel::Result<()> {
+    // Arrange
+    app.travel_to(mid_year(2026));
+    create_popular_show(1).await?;
+    let dir = fixture(&[Fixture::new(1, "tvSeries").years(None, None).rated(None)]);
+
+    // Act
+    let command = import(&app, &dir).await;
+
+    // Assert
+    command.assert_successful();
+    assert_eq!(titles().await?[&1].score, 11.5);
+
+    Ok(())
+}
+
+#[laravel::test]
+async fn a_cleared_show_is_scored_from_its_weight_and_years(app: Application) -> laravel::Result<()> {
+    // Arrange
+    app.travel_to(mid_year(2026));
+    create_popular_show(1).await?;
+    let dir = fixture(&[Fixture::new(1, "tvSeries").rated(Some(("7.3", 1_000_000)))]);
+    import(&app, &dir).await.assert_successful();
+
+    // Act
+    let command = import(&app, &fixture(&[])).await;
+
+    // Assert
+    command.assert_successful();
+    let titles = titles().await?;
+    assert_eq!(titles[&1]._imdb_num_votes, None);
+    assert_eq!(titles[&1].score, 11.5);
 
     Ok(())
 }

@@ -6,11 +6,12 @@ use laravel::model::{self, MorphType, create, update};
 use laravel::numeric::Decimal;
 use laravel::stream::TryStreamExt;
 use laravel::task;
+use laravel::time::civil::Date;
 use tokio::sync::mpsc;
 
 use super::services::imdb::titles::{self, TitleCounts, TitleRow, TitleType};
 use super::services::imdb::{ImdbError, ratings};
-use super::{Movie, MovieKind, Title, Titleable, TvShow, TvShowKind, score};
+use super::{Movie, MovieKind, Title, Titleable, TvShow, TvShowKind, TvmazeStats, score, show_score};
 use crate::domain::sources::batches::send_in_batches;
 use crate::domain::sources::runs::RunCounts;
 
@@ -71,10 +72,21 @@ impl Stats {
             year,
         )
     }
+
+    fn show_score(&self, show: &ImdbShow, year: i16) -> f64 {
+        show_score(
+            self.num_votes,
+            self.average_rating.as_ref(),
+            self.start_year,
+            self.end_year,
+            show.tvmaze_stats(),
+            year,
+        )
+    }
 }
 
-/// The IMDb columns of a title's movie or TV show. The import reads only these, so it never
-/// loads the data other sources keep on the same rows.
+/// The columns of a title's movie or TV show that the import needs, so it doesn't load the rest of what other
+/// sources keep on the same rows.
 enum Existing {
     Movie(ImdbMovie),
     TvShow(ImdbShow),
@@ -106,10 +118,21 @@ impl ImdbMovie {
 struct ImdbShow {
     id: u64,
     kind: Option<TvShowKind>,
+    _tvmaze_weight: u32,
+    _tvmaze_premiered: Option<Date>,
+    _tvmaze_ended: Option<Date>,
 }
 
 impl ImdbShow {
-    const COLUMNS: [&str; 2] = ["id", "kind"];
+    const COLUMNS: [&str; 5] = ["id", "kind", "_tvmaze_weight", "_tvmaze_premiered", "_tvmaze_ended"];
+
+    fn tvmaze_stats(&self) -> TvmazeStats {
+        TvmazeStats {
+            weight: self._tvmaze_weight,
+            premiered: self._tvmaze_premiered,
+            ended: self._tvmaze_ended,
+        }
+    }
 }
 
 /// The IMDb IDs in the catalog that the import hasn't matched to a row of their own type yet.
@@ -271,18 +294,18 @@ async fn sync_batch(batch: Vec<Incoming>, unmatched: &mut Unmatched, year: i16) 
             continue;
         };
 
-        let detail_changed = match (current, detail) {
+        let (detail_changed, score) = match (current, detail) {
             (Existing::Movie(movie), Detail::Movie(detail)) => {
                 unmatched.movies.remove(&imdb_id);
-                sync_movie(&movie, detail).await?
+                (sync_movie(&movie, detail).await?, stats.score(year))
             }
             (Existing::TvShow(show), Detail::TvShow(kind)) => {
                 unmatched.shows.remove(&imdb_id);
-                sync_kind(&show, Some(kind)).await?
+                (sync_kind(&show, Some(kind)).await?, stats.show_score(&show, year))
             }
             _ => continue,
         };
-        let stats_changed = sync_stats(&mut title, stats, year).await?;
+        let stats_changed = sync_stats(&mut title, stats, score).await?;
         kept += 1;
         changed += u64::from(detail_changed || stats_changed);
     }
@@ -380,8 +403,7 @@ async fn sync_kind(show: &ImdbShow, kind: Option<TvShowKind>) -> laravel::Result
 }
 
 /// Update the title's IMDb values and score if any differ, returning whether they did.
-async fn sync_stats(title: &mut Title, stats: Stats, year: i16) -> laravel::Result<bool> {
-    let score = stats.score(year);
+async fn sync_stats(title: &mut Title, stats: Stats, score: f64) -> laravel::Result<bool> {
     let changed = title._imdb_average_rating != stats.average_rating
         || title._imdb_num_votes != stats.num_votes
         || title._imdb_start_year != stats.start_year
@@ -426,7 +448,9 @@ async fn clear_shows(imdb_ids: HashSet<u32>, year: i16) -> laravel::Result<u64> 
                 continue;
             };
             let kind_changed = sync_kind(&show, None).await?;
-            let stats_changed = sync_stats(&mut title, Stats::default(), year).await?;
+            let stats = Stats::default();
+            let score = stats.show_score(&show, year);
+            let stats_changed = sync_stats(&mut title, stats, score).await?;
             cleared += u64::from(kind_changed || stats_changed);
         }
     }

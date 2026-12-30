@@ -1,8 +1,9 @@
-use app::domain::catalog::{Title, Titleable, TvShow, score};
+use app::domain::catalog::{Title, Titleable, TvShow, TvmazeStats, score, show_score};
 use laravel::db;
 use laravel::model::create;
 use laravel::numeric::Decimal;
 use laravel::testing::prelude::*;
+use laravel::time::civil::date;
 
 #[laravel::test]
 async fn a_title_can_be_a_movie(_app: Application) -> laravel::Result<()> {
@@ -62,6 +63,14 @@ fn assert_close(actual: f64, expected: f64) {
 
 fn rating(text: &str) -> Decimal {
     text.parse().unwrap()
+}
+
+fn weighing(weight: u32) -> TvmazeStats {
+    TvmazeStats {
+        weight,
+        premiered: None,
+        ended: None,
+    }
 }
 
 #[laravel::test]
@@ -135,4 +144,48 @@ fn a_title_scores_lower_the_next_year() {
 
     // Assert
     assert!(next_year < this_year, "{next_year} should be below {this_year}");
+}
+
+#[laravel::test]
+fn a_show_with_few_votes_scores_from_its_weight() {
+    // Arrange
+    let tvmaze = weighing(95);
+
+    // Act
+    let score = show_score(Some(20), None, None, None, tvmaze, 2026);
+
+    // Assert
+    assert_close(score, 9.5);
+}
+
+#[laravel::test]
+fn a_show_with_many_votes_scores_from_its_votes() {
+    // Arrange
+    let rating = rating("7.3");
+    let tvmaze = weighing(95);
+
+    // Act
+    let score = show_score(Some(1_000_000), Some(&rating), Some(2024), None, tvmaze, 2026);
+
+    // Assert
+    assert_close(score, 1_000_001f64.ln() + 1.0 + 0.16);
+}
+
+#[laravel::test]
+fn a_show_uses_tvmazes_years_only_when_imdb_has_neither() {
+    // Arrange
+    let tvmaze = TvmazeStats {
+        weight: 0,
+        premiered: Some(date(2020, 1, 1)),
+        ended: Some(date(2025, 1, 1)),
+    };
+    let years = [(None, None), (Some(2024), None), (None, Some(2024))];
+
+    // Act
+    let scores = years.map(|(start_year, end_year)| show_score(None, None, start_year, end_year, tvmaze, 2026));
+
+    // Assert
+    assert_close(scores[0], 2.0);
+    assert_close(scores[1], 1.0);
+    assert_close(scores[2], 1.0);
 }

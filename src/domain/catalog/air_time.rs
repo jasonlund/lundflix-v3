@@ -1,9 +1,11 @@
 use laravel::time::civil::{Date, Time, time};
 use laravel::time::{Timestamp, ToSpan};
 
+use super::{TvSeason, TvShow};
+
 const STREAMING_TIMEZONE: &str = "America/Los_Angeles";
 
-/// What TVmaze says about when and where an episode airs. The channels are its season's, not its show's.
+/// What TVmaze says about when and where an episode airs. The channels are its season's, or its show's if it has none.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Airing {
     pub airdate: Option<Date>,
@@ -14,6 +16,29 @@ pub struct Airing {
 }
 
 impl Airing {
+    /// An episode's airing on its season's channels, or its show's if TVmaze has no such season.
+    pub(super) fn new(
+        airdate: Option<Date>,
+        airtime: Option<Time>,
+        airstamp: Option<Timestamp>,
+        show: &TvShow,
+        season: Option<&TvSeason>,
+    ) -> Self {
+        // A season without channels doesn't fall back, because the show's are only its current ones...
+        let (network, web_channel) = match season {
+            Some(season) => (&season._tvmaze_network, &season._tvmaze_web_channel),
+            None => (&show._tvmaze_network, &show._tvmaze_web_channel),
+        };
+
+        Self {
+            airdate,
+            airtime,
+            airstamp,
+            network_id: network.as_ref().map(|channel| channel.id),
+            web_channel_id: web_channel.as_ref().map(|channel| channel.id),
+        }
+    }
+
     /// When the episode airs, or `None` if only its date is known.
     pub fn airs_at(&self) -> Option<Timestamp> {
         let airdate = self.airdate?;

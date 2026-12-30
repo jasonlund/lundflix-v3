@@ -1,4 +1,5 @@
 mod air_time;
+mod air_time_refresh;
 mod episode;
 mod imdb;
 mod imdb_import;
@@ -9,3 +10,4 @@ mod tmdb_import;
 mod tv_season;
 mod tv_show;
 mod tvmaze;
+mod tvmaze_sync;
