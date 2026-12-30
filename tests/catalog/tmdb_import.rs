@@ -16,7 +16,7 @@ use crate::tmdb::{fake_tmdb, with_token};
 /// The movies the step saves at a time.
 const BATCH: u32 = 100;
 
-async fn create_movie(imdb_id: u32, votes: impl Into<Option<u32>>) -> laravel::Result<Movie> {
+pub async fn create_movie(imdb_id: u32, votes: impl Into<Option<u32>>) -> laravel::Result<Movie> {
     let votes = votes.into();
 
     Movie::factory()
@@ -29,7 +29,7 @@ async fn create_movie(imdb_id: u32, votes: impl Into<Option<u32>>) -> laravel::R
 }
 
 /// TMDB having every movie, each with a TMDB ID 1,000 above its IMDb ID.
-fn has_every_movie(request: &Request) -> FakeResponse {
+pub fn has_every_movie(request: &Request) -> FakeResponse {
     let id = asked_id(request);
     let tmdb_id = match id.strip_prefix("tt") {
         Some(imdb_id) => imdb_id.parse::<u32>().unwrap() + 1_000,
@@ -39,12 +39,12 @@ fn has_every_movie(request: &Request) -> FakeResponse {
     client::response().json(details(tmdb_id, tmdb_id - 1_000))
 }
 
-fn details(tmdb_id: u32, imdb_id: u32) -> serde_json::Value {
+pub fn details(tmdb_id: u32, imdb_id: u32) -> serde_json::Value {
     json!({ "id": tmdb_id, "imdb_id": format!("tt{imdb_id:07}"), "release_dates": { "results": [] } })
 }
 
 /// TMDB having no movies, by its own ID or by IMDb's.
-fn has_no_movies(request: &Request) -> FakeResponse {
+pub fn has_no_movies(request: &Request) -> FakeResponse {
     if request.url().contains("/find/") {
         client::response().json(json!({ "movie_results": [] }))
     } else {
@@ -86,7 +86,7 @@ async fn fetched() -> laravel::Result<Vec<u32>> {
 }
 
 /// Every column the step fills, which are all `None` on a movie TMDB doesn't have.
-fn assert_no_tmdb_data(movie: &Movie) {
+pub fn assert_no_tmdb_data(movie: &Movie) {
     assert_eq!((movie.tmdb_id, movie.tmdb_fetched_at), (None, None));
     assert_eq!((&movie._tmdb_overview, &movie._tmdb_tagline), (&None, &None));
     assert_eq!((&movie._tmdb_status, &movie._tmdb_original_language), (&None, &None));
@@ -97,7 +97,7 @@ fn assert_no_tmdb_data(movie: &Movie) {
 }
 
 /// Fill every column the step fills, as last checked over 150 days ago.
-async fn give_old_tmdb_data(movie: &mut Movie, tmdb_id: u32) -> laravel::Result<()> {
+pub async fn give_old_tmdb_data(movie: &mut Movie, tmdb_id: u32) -> laravel::Result<()> {
     let checked_at = laravel::now() - 151.days();
 
     update!(movie {
@@ -126,28 +126,28 @@ async fn give_old_tmdb_data(movie: &mut Movie, tmdb_id: u32) -> laravel::Result<
 }
 
 /// The IDs TMDB was asked about, in order.
-fn asked(http: &HttpFake) -> Vec<String> {
+pub fn asked(http: &HttpFake) -> Vec<String> {
     http.sent().iter().map(asked_id).collect()
 }
 
-fn asked_id(request: &Request) -> String {
+pub fn asked_id(request: &Request) -> String {
     let (path, _) = request.url().split_once('?').unwrap();
 
     path.rsplit('/').next().unwrap().to_owned()
 }
 
-async fn latest_run() -> laravel::Result<ImportRun> {
+pub async fn latest_run() -> laravel::Result<ImportRun> {
     ImportRun::query().latest(ImportRun::id).first_or_fail().await
 }
 
 /// Every run's source and status, in order.
-async fn runs() -> laravel::Result<Vec<(String, RunStatus)>> {
+pub async fn runs() -> laravel::Result<Vec<(String, RunStatus)>> {
     let runs = ImportRun::query().oldest(ImportRun::id).get().await?;
 
     Ok(runs.into_iter().map(|run| (run.source, run.status)).collect())
 }
 
-fn run(source: &str, status: RunStatus) -> (String, RunStatus) {
+pub fn run(source: &str, status: RunStatus) -> (String, RunStatus) {
     (source.to_owned(), status)
 }
 
@@ -159,7 +159,7 @@ async fn import(app: &Application) -> laravel::Result<RunCounts> {
     tmdb_import::import(&mut run, &tmdb).await
 }
 
-fn release(release_type: u8, (year, month, day): (i16, i8, i8)) -> TmdbRelease {
+pub fn release(release_type: u8, (year, month, day): (i16, i8, i8)) -> TmdbRelease {
     TmdbRelease {
         release_date: date(year, month, day),
         release_type,
@@ -297,6 +297,22 @@ async fn an_unchecked_movie_without_votes_isnt_fetched(app: Application) -> lara
 }
 
 #[laravel::test(app = with_token)]
+async fn an_unchecked_movie_with_a_tmdb_id_is_fetched_even_without_votes(app: Application) -> laravel::Result<()> {
+    // Arrange
+    let mut movie = create_movie(1, None).await?;
+    update!(movie { tmdb_id: 1_001u32 }).await?;
+    let http = fake_tmdb(has_every_movie);
+
+    // Act
+    import(&app).await?;
+
+    // Assert
+    assert_eq!(asked(&http), ["1001"]);
+
+    Ok(())
+}
+
+#[laravel::test(app = with_token)]
 async fn a_movie_is_fetched_again_after_150_days_even_without_votes(app: Application) -> laravel::Result<()> {
     // Arrange
     create_movie(1, 5).await?;
@@ -427,6 +443,29 @@ async fn a_tmdb_id_linked_to_another_imdb_id_falls_back_to_the_imdb_id(app: Appl
 
     // Assert
     assert_eq!(asked(&http), ["1002", "tt0000001"]);
+    assert_eq!(Movie::find_or_fail(movie.id).await?.tmdb_id, Some(1_001));
+
+    Ok(())
+}
+
+#[laravel::test(app = with_token)]
+async fn a_tmdb_id_without_an_imdb_id_falls_back_to_the_imdb_id(app: Application) -> laravel::Result<()> {
+    // Arrange
+    let mut movie = create_movie(1, 1_000).await?;
+    give_old_tmdb_data(&mut movie, 999).await?;
+    let http = fake_tmdb(|request: &Request| {
+        if asked_id(request) == "999" {
+            client::response().json(json!({ "id": 999, "imdb_id": null, "release_dates": { "results": [] } }))
+        } else {
+            has_every_movie(request)
+        }
+    });
+
+    // Act
+    import(&app).await?;
+
+    // Assert
+    assert_eq!(asked(&http), ["999", "tt0000001"]);
     assert_eq!(Movie::find_or_fail(movie.id).await?.tmdb_id, Some(1_001));
 
     Ok(())
@@ -626,9 +665,13 @@ async fn the_command_fetches_the_movies_it_imported(app: Application) -> laravel
     assert_eq!(fetched().await?, [1, 2, 3]);
     assert_eq!(
         runs().await?,
-        [run("imdb", RunStatus::Succeeded), run("tmdb", RunStatus::Succeeded)]
+        [
+            run("imdb", RunStatus::Succeeded),
+            run("tmdb", RunStatus::Succeeded),
+            run("tmdb_changes", RunStatus::Succeeded)
+        ]
     );
-    let run = latest_run().await?;
+    let run = ImportRun::first("tmdb").await?.unwrap();
     assert!(run.finished_at.is_some());
     assert_eq!((run.rows_read, run.rows_kept, run.rows_changed), (3, 3, 3));
 
@@ -662,6 +705,10 @@ async fn a_tmdb_failure_leaves_the_imdb_import_successful(app: Application) -> l
 async fn unchanged_imdb_files_still_have_due_movies_fetched(app: Application) -> laravel::Result<()> {
     // Arrange
     let _http = fake_imdb(&fixture(&movies(3)), "\"basics-1\"", "\"ratings-1\"")
+        .with(
+            "api.themoviedb.org/3/movie/changes*",
+            json!({ "results": [], "total_pages": 1 }),
+        )
         .with("api.themoviedb.org/3/*", has_every_movie);
     app.command("imdb:import").await.assert_successful();
     app.travel(151.days());
@@ -672,10 +719,14 @@ async fn unchanged_imdb_files_still_have_due_movies_fetched(app: Application) ->
     // Assert
     command.assert_successful();
     assert_eq!(
-        runs().await?[2..],
-        [run("imdb", RunStatus::Skipped), run("tmdb", RunStatus::Succeeded)]
+        runs().await?[3..],
+        [
+            run("imdb", RunStatus::Skipped),
+            run("tmdb", RunStatus::Succeeded),
+            run("tmdb_changes", RunStatus::Succeeded)
+        ]
     );
-    assert_eq!(latest_run().await?.rows_read, 3);
+    assert_eq!(ImportRun::last_succeeded("tmdb").await?.unwrap().rows_read, 3);
 
     Ok(())
 }
@@ -710,7 +761,11 @@ async fn a_run_with_nothing_due_succeeds(app: Application) -> laravel::Result<()
     http.assert_nothing_sent();
     assert_eq!(
         runs().await?,
-        [run("imdb", RunStatus::Succeeded), run("tmdb", RunStatus::Succeeded)]
+        [
+            run("imdb", RunStatus::Succeeded),
+            run("tmdb", RunStatus::Succeeded),
+            run("tmdb_changes", RunStatus::Succeeded)
+        ]
     );
 
     Ok(())

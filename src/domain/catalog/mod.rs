@@ -5,6 +5,7 @@ pub mod imdb_import;
 mod movie;
 pub mod services;
 mod title;
+pub mod tmdb_changes;
 pub mod tmdb_import;
 mod tv_season;
 mod tv_show;
