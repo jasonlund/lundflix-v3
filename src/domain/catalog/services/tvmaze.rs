@@ -14,6 +14,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
 use tokio::sync::Mutex;
 
+use super::imdb;
+
 const TVMAZE_URL: &str = "https://api.tvmaze.com";
 const MAX_ATTEMPTS: u32 = 3;
 
@@ -34,6 +36,11 @@ pub const KEPT_SHOW_TYPES: [&str; 9] = [
 ];
 
 const LEFT_OUT_SHOW_TYPES: [&str; 2] = ["News", "Sports"];
+
+/// The types of episode the catalog keeps, as TVmaze names them.
+pub const KEPT_EPISODE_TYPES: [&str; 2] = ["regular", "significant_special"];
+
+const LEFT_OUT_EPISODE_TYPES: [&str; 1] = ["insignificant_special"];
 
 #[derive(Debug, thiserror::Error)]
 pub enum TvmazeError {
@@ -133,6 +140,12 @@ pub struct Episode {
     pub summary: Option<String>,
 }
 
+impl Episode {
+    pub fn is_kept(&self) -> bool {
+        KEPT_EPISODE_TYPES.contains(&self.episode_type.as_str())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Schedule {
     #[serde(deserialize_with = "empty_as_none")]
@@ -161,6 +174,19 @@ pub struct Country {
 pub struct Externals {
     pub thetvdb: Option<u32>,
     pub imdb: Option<String>,
+}
+
+impl Externals {
+    /// The number of the show's IMDb ID, or `None` if it's missing or malformed.
+    pub fn imdb_id(&self) -> Option<u32> {
+        let imdb = self.imdb.as_deref()?;
+        let id = imdb::tconst(imdb);
+        if id.is_none() {
+            tracing::warn!(imdb, "TVmaze returned a malformed IMDb ID");
+        }
+
+        id
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -207,8 +233,11 @@ impl TvmazeClient {
         let details: Option<ShowDetails> =
             missing_as_none(self.get(format!("{TVMAZE_URL}/shows/{id}"), &embeds).await)?;
 
-        if let Some(ShowDetails { show, .. }) = &details {
+        if let Some(ShowDetails { show, episodes, .. }) = &details {
             warn_of_unknown_type(show.id, &show.show_type);
+            for episode in episodes {
+                warn_of_unknown_episode_type(episode);
+            }
         }
 
         Ok(details)
@@ -274,6 +303,17 @@ fn is_kept_type(show_type: &str) -> bool {
 fn warn_of_unknown_type(show_id: u32, show_type: &str) {
     if !is_kept_type(show_type) && !LEFT_OUT_SHOW_TYPES.contains(&show_type) {
         tracing::warn!(show_id, show_type, "TVmaze returned an unknown show type");
+    }
+}
+
+fn warn_of_unknown_episode_type(episode: &Episode) {
+    let episode_type = episode.episode_type.as_str();
+    if !episode.is_kept() && !LEFT_OUT_EPISODE_TYPES.contains(&episode_type) {
+        tracing::warn!(
+            episode_id = episode.id,
+            episode_type,
+            "TVmaze returned an unknown episode type"
+        );
     }
 }
 

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use laravel::console::{Console, Shutdown, clap};
+use laravel::console::{Console, Shutdown, clap, command};
 use laravel::container::Inject;
 use laravel::task;
 use laravel::time::{Span, ToSpan};
@@ -10,7 +10,8 @@ use tempfile::TempPath;
 use super::imdb_import::{self, BASICS, ImportError, RATINGS};
 use super::services::imdb::{DATASETS_URL, Download, ImdbError, download};
 use super::services::tmdb::TmdbClient;
-use super::tmdb_import;
+use super::services::tvmaze::TvmazeClient;
+use super::{air_time_refresh, tmdb_import, tvmaze_sync};
 use crate::domain::sources::runs::{ImportRun, RunCounts, SourceFile};
 
 /// Import IMDb's title datasets into the catalog, then fetch the movies that are due from TMDB.
@@ -202,4 +203,28 @@ async fn download_datasets(previous: Option<&ImportRun>) -> Result<Option<(Datas
             etag: ratings_etag,
         },
     )))
+}
+
+/// Save a TV show from TVmaze, with its seasons and episodes.
+#[command("tvmaze:sync")]
+pub async fn sync_tvmaze(
+    /// The show's TVmaze ID.
+    #[arg(long, value_name = "ID")]
+    show: u32,
+    tvmaze: Inject<TvmazeClient>,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    let show = tvmaze_sync::sync_show(&tvmaze, show).await?;
+    console.success(format!("Saved {}.", show._tvmaze_name));
+
+    Ok(())
+}
+
+/// Work out again when every episode airs, without asking TVmaze.
+#[command("tvmaze:refresh-air-times")]
+pub async fn refresh_air_times(console: &mut Console) -> laravel::Result<()> {
+    let changed = air_time_refresh::refresh().await?;
+    console.success(format!("Changed when {changed} episodes air."));
+
+    Ok(())
 }
